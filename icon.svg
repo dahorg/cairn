@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">omabackup</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3140"/>
+      <stop offset="1" stop-color="#171b23"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ee0c3"/>
+      <stop offset="1" stop-color="#3fae95"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+
+  <!-- restore arrow: a near-full circle running counter-clockwise, head at the top right -->
+  <path d="M 196.6 88.4 A 80 80 0 1 0 207.8 136.4"
+        fill="none" stroke="url(#ring)" stroke-width="14" stroke-linecap="round"/>
+  <path d="M 178 74 L 206 66 L 210 96 Z" fill="#7ee0c3" stroke="#7ee0c3" stroke-width="6" stroke-linejoin="round"/>
+
+  <!-- storage stack -->
+  <g fill="none" stroke="#e6ebf2" stroke-width="10" stroke-linejoin="round">
+    <ellipse cx="128" cy="96" rx="40" ry="13"/>
+    <path d="M 88 96 V 160 A 40 13 0 0 0 168 160 V 96"/>
+    <path d="M 88 117 A 40 13 0 0 0 168 117"/>
+    <path d="M 88 139 A 40 13 0 0 0 168 139"/>
+  </g>
+</svg>

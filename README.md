@@ -1,3 +1,5 @@
+<p align="center"><img src="icon.svg" width="128" height="128" alt="omabackup icon"></p>
+
 # omabackup: restic backups from the Omarchy bar
 
 An Omarchy shell plugin (`io.github.dahorg.omabackup`) that adds a backup icon
