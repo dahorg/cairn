@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.dahorg.omabackup",
+  "name": "Backup",
+  "version": "1.0.0",
+  "author": "dahorg",
+  "license": "MIT",
+  "homepage": "https://github.com/dahorg/omabackup",
+  "icon": "󰁯",
+  "description": "Encrypted restic backups from the Omarchy bar: pick folders and excludes, schedule runs with a systemd user timer, run or stop jobs by hand, and browse or restore snapshots.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Backup",
+    "description": "restic backup status, manual jobs, schedule, folders and snapshots.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
