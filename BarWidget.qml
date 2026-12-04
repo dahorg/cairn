@@ -32,13 +32,6 @@ Ui.BarWidget {
   // dynamically so both versions work.
   readonly property bool hiddenByFullscreen: !!(barFacade && barFacade.underFullscreen === true)
 
-  // Material Design glyphs from the Nerd Font Omarchy ships.
-  readonly property string glyphIdle: String.fromCodePoint(0xF006F)    // backup-restore
-  readonly property string glyphRunning: String.fromCodePoint(0xF04E6) // sync
-
-  // The backup glyph stays put so the widget is always recognisable; problems
-  // are shown as a badge dot instead of swapping the icon.
-  readonly property string currentGlyph: running || restoring ? glyphRunning : glyphIdle
   readonly property bool needsAttention: !running && !restoring && (lastFailed || needsSetup)
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -142,13 +135,20 @@ Ui.BarWidget {
     fixedHeight: root.vertical ? Style.bar.iconSlot : -1
     horizontalMargin: 0
     verticalPadding: 0
-    text: root.currentGlyph
+    labelVisible: false
+    hasVisualContent: true
     active: root.lastFailed
     tooltipText: root.tooltip()
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) root.toggle()
       else if (mouseButton === Qt.MiddleButton && !root.running) root.runHelper(["start"], null, function() { root.refresh() })
+    }
+
+    BackupIcon {
+      anchors.centerIn: parent
+      size: Style.bar.iconCanvas
+      busy: root.running || root.restoring
     }
   }
 

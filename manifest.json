@@ -6,7 +6,7 @@
   "author": "dahorg",
   "license": "MIT",
   "homepage": "https://github.com/dahorg/omabackup",
-  "icon": "󰁯",
+  "icon": "󰗂",
   "description": "Encrypted restic backups from the Omarchy bar: pick folders and excludes, schedule runs with a systemd user timer, run or stop jobs by hand, and browse or restore snapshots.",
   "kinds": [
     "bar-widget"

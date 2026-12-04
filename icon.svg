@@ -14,16 +14,15 @@
   <!-- tile -->
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
 
-  <!-- restore arrow: a near-full circle running counter-clockwise, head at the top right -->
-  <path d="M 196.6 88.4 A 80 80 0 1 0 207.8 136.4"
-        fill="none" stroke="url(#ring)" stroke-width="14" stroke-linecap="round"/>
-  <path d="M 178 74 L 206 66 L 210 96 Z" fill="#7ee0c3" stroke="#7ee0c3" stroke-width="6" stroke-linejoin="round"/>
+  <!-- restore arrow: open ring with the head at the top right -->
+  <path d="M 198 86 A 84 84 0 1 0 211 138"
+        fill="none" stroke="url(#ring)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M 172 70 L 212 58 L 218 102 Z" fill="#7ee0c3" stroke="#7ee0c3" stroke-width="8" stroke-linejoin="round"/>
 
-  <!-- storage stack -->
-  <g fill="none" stroke="#e6ebf2" stroke-width="10" stroke-linejoin="round">
-    <ellipse cx="128" cy="96" rx="40" ry="13"/>
-    <path d="M 88 96 V 160 A 40 13 0 0 0 168 160 V 96"/>
-    <path d="M 88 117 A 40 13 0 0 0 168 117"/>
-    <path d="M 88 139 A 40 13 0 0 0 168 139"/>
+  <!-- storage stack; heavy strokes and one band so it still reads at bar size -->
+  <g fill="none" stroke="#e6ebf2" stroke-width="16" stroke-linejoin="round" stroke-linecap="round">
+    <ellipse cx="128" cy="94" rx="46" ry="15"/>
+    <path d="M 82 94 V 162 A 46 15 0 0 0 174 162 V 94"/>
+    <path d="M 82 128 A 46 15 0 0 0 174 128"/>
   </g>
 </svg>
