@@ -59,7 +59,7 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
 
 | Where | What |
 |---|---|
-| Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
+| Bar icon | Left-click opens the panel; middle-click starts a backup. The icon turns into spinning arrows while a backup runs, with a strip showing progress. A red dot means the last backup failed or setup is unfinished. |
 | Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Restore**. |
 | Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. |
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
@@ -123,6 +123,13 @@ omabackup log 50             # recent log lines
 * No root, no sudo, nothing downloaded or executed from the network. Values
   from the panel reach the helper as separate arguments or JSON on stdin and
   are validated before use. Folder and file names are shown as plain text.
+
+## Updating
+
+```bash
+omarchy plugin update io.github.dahorg.omabackup
+omarchy restart shell   # the bar caches widget code; a restart loads the new version
+```
 
 ## Removal
 
