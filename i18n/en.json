@@ -1,6 +1,5 @@
 {
   "title": "Backup",
-
   "bar.loading": "Backup: reading status…",
   "bar.running": "Backup running · %1%",
   "bar.restoring": "Restoring a snapshot…",
@@ -9,15 +8,28 @@
   "bar.last": "Last backup %1",
   "bar.never": "No backups yet",
   "error.status": "Could not read backup status",
-
   "time.justNow": "just now",
-  "time.minutesAgo": { "one": "%1 minute ago", "other": "%1 minutes ago" },
-  "time.hoursAgo": { "one": "%1 hour ago", "other": "%1 hours ago" },
-  "time.daysAgo": { "one": "%1 day ago", "other": "%1 days ago" },
+  "time.minutesAgo": {
+    "one": "%1 minute ago",
+    "other": "%1 minutes ago"
+  },
+  "time.hoursAgo": {
+    "one": "%1 hour ago",
+    "other": "%1 hours ago"
+  },
+  "time.daysAgo": {
+    "one": "%1 day ago",
+    "other": "%1 days ago"
+  },
   "time.seconds": "%1 s",
-  "time.minutes": { "one": "%1 minute", "other": "%1 minutes" },
-  "time.hours": { "one": "%1 hour", "other": "%1 hours" },
-
+  "time.minutes": {
+    "one": "%1 minute",
+    "other": "%1 minutes"
+  },
+  "time.hours": {
+    "one": "%1 hour",
+    "other": "%1 hours"
+  },
   "action.backupNow": "Back up now",
   "action.stop": "Stop",
   "action.restore": "Restore",
@@ -29,21 +41,17 @@
   "action.savePassword": "Save password",
   "action.init": "Initialise repository",
   "action.openLog": "Open log",
-
   "tab.overview": "Overview",
   "tab.folders": "Folders",
   "tab.schedule": "Schedule",
   "tab.repository": "Repository",
-
   "overview.running": "Backup in progress",
   "overview.lastSuccess": "Last backup %1",
   "overview.lastWarning": "Last backup %1, with warnings",
   "overview.lastSkipped": "Last scheduled run skipped %1",
   "overview.lastFailed": "Last backup failed %1",
-
   "progress.detail": "%1% · %2 / %3 files · %4 / %5",
   "progress.remaining": "%1 left",
-
   "setup.title": "Finish setting up",
   "setup.restic": "Install restic",
   "setup.repository": "Choose where backups are stored",
@@ -51,29 +59,24 @@
   "setup.folders": "Pick folders to back up",
   "setup.install": "Install",
   "setup.open": "Set up",
-
   "stat.nextRun": "Next backup",
   "stat.snapshots": "Snapshots",
   "stat.repoSize": "Repository size",
   "stat.lastAdded": "Added last run",
-
   "snapshots.title": "Recent snapshots",
   "snapshots.refresh": "Refresh snapshots (reads the repository)",
   "snapshots.empty": "No snapshots yet. Run a backup, or refresh to read the repository.",
   "snapshots.error": "Could not read the repository: %1",
   "snapshots.added": "+%1",
   "snapshots.restoreHint": "Restore into ~/omabackup-restore (never overwrites your files)",
-
   "folders.title": "Folders to back up",
   "folders.empty": "No folders selected yet.",
   "folders.placeholder": "~/Projects or /etc/…",
-
   "excludes.title": "Exclude patterns",
   "excludes.hint": "restic patterns: ~/.cache, **/node_modules, *.iso. Folders containing a .nobackup file and cache directories are always skipped.",
   "excludes.placeholder": "**/build",
   "excludes.preset": "Add developer folders",
   "excludes.presetHint": "Skip rebuildable folders: .terraform, node_modules, .venv, .next, bin/Debug, obj and similar. Keeps .git and source.",
-
   "schedule.frequency": "Run automatically",
   "schedule.off": "Off",
   "schedule.hourly": "Hourly",
@@ -84,7 +87,6 @@
   "schedule.timeHint": "Missed runs (machine off or asleep) run at next boot.",
   "schedule.hourlyHint": "Every hour at :%1",
   "schedule.manualOnly": "Manual only",
-
   "weekday.Mon": "Mon",
   "weekday.Tue": "Tue",
   "weekday.Wed": "Wed",
@@ -92,14 +94,12 @@
   "weekday.Fri": "Fri",
   "weekday.Sat": "Sat",
   "weekday.Sun": "Sun",
-
   "retention.title": "Keep snapshots",
   "retention.hint": "Older snapshots are pruned after each backup. 0 turns a rule off; all 0 keeps everything.",
   "retention.keepLast": "Latest",
   "retention.keepDaily": "Daily",
   "retention.keepWeekly": "Weekly",
   "retention.keepMonthly": "Monthly",
-
   "options.title": "Options",
   "options.skipOnBattery": "Skip scheduled runs on battery",
   "options.skipOnBatteryHint": "Manual backups still run.",
@@ -107,7 +107,6 @@
   "options.notifyHint": "Notify on failures and when manual backups finish.",
   "options.oneFileSystem": "Stay on one file system",
   "options.oneFileSystemHint": "Don't cross into other mounts (USB disks, network shares).",
-
   "repo.location": "Repository",
   "repo.placeholder": "/run/media/you/Backup/restic",
   "repo.hint": "A local folder or external disk, or a restic URL like sftp:user@host:/backups or rest:https://host/repo. Remote targets use your SSH keys.",
@@ -121,9 +120,7 @@
   "repo.initHint": "Create a new, empty restic repository at this location",
   "repo.resticVersion": "restic %1",
   "repo.resticMissing": "restic is not installed. Run: omarchy pkg add restic",
-
   "footer.unsaved": "Unsaved changes",
-
   "msg.saved": "Settings saved.",
   "msg.saveFailed": "Could not save settings.",
   "msg.saveFirst": "Save your changes first.",
@@ -138,5 +135,32 @@
   "msg.initialised": "Repository ready.",
   "msg.passwordSaved": "Password stored in %1.",
   "msg.passwordFailed": "Could not store the password.",
-  "msg.pathInvalid": "Folders must start with / or ~/"
+  "msg.pathInvalid": "Folders must start with / or ~/",
+  "options.repoManifest": "Save a list of git repositories",
+  "options.repoManifestHint": "Records each repo's remote and branch with every backup, so they can be cloned again on a new machine.",
+  "repos.title": "Git repositories",
+  "repos.scan": "Scan the folders for git repositories",
+  "repos.notScanned": "Not scanned yet. The list is refreshed before every backup.",
+  "repos.summary": {
+    "one": "%1 repository found",
+    "other": "%1 repositories found"
+  },
+  "repos.attention": "%1 with uncommitted changes, %2 with unpushed work",
+  "repos.dirty": "uncommitted changes",
+  "repos.unpushed": {
+    "one": "%1 unpushed commit",
+    "other": "%1 unpushed commits"
+  },
+  "repos.stashes": {
+    "one": "%1 stash",
+    "other": "%1 stashes"
+  },
+  "repos.noRemote": "no remote",
+  "repos.worktree": "worktree (not re-cloned)",
+  "repos.showAll": "Show all",
+  "repos.showAttention": "Show only repos needing attention",
+  "repos.clone": "Clone missing repos…",
+  "repos.cloneHint": "Opens a terminal, lists repos from the latest backup that are missing here, and asks before cloning",
+  "repos.hint": "Everything is still backed up in full, including uncommitted and unpushed work. Cloning is for rebuilding ~/dev quickly on a new machine.",
+  "msg.scanFailed": "Could not scan for repositories."
 }

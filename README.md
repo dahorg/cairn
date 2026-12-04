@@ -60,6 +60,7 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
 | Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
 | Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Restore**. |
 | Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. |
+| Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
 | Repository | Location, password, initialise, open the live log. |
 
@@ -69,6 +70,31 @@ Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc cl
 `~/omabackup-restore/<snapshot>-<time>/`, and you copy back what you need.
 For a single file you can also run
 `restic -r <repo> mount ~/mnt` and browse.
+
+### Rebuilding your git repos on a new machine
+
+With **Save a list of git repositories** turned on (the default), each backup
+also stores a small list of every git repo in the backed-up folders: path,
+remote URL and branch. Credentials embedded in a URL (`https://user:token@…`)
+are removed before the list is written.
+
+**Clone missing repos…** opens a terminal, reads the list from the latest
+snapshot, shows which repos are missing on this machine, and asks before
+cloning them into the same paths on the same branches. It never touches a
+folder that already exists. Running in a terminal lets SSH passphrases and
+host-key prompts work. Worktrees and repos without a remote are listed but
+skipped.
+
+The list is an extra, not a replacement: the repos themselves are still backed
+up in full, including uncommitted changes, unpushed commits, stashes and
+git-ignored files such as `.env`. So the usual move on a new machine is to clone
+the repos first, then restore a snapshot and copy over whatever wasn't pushed.
+
+```bash
+omabackup repos-scan | jq '.items[] | select(.dirty or .unpushed > 0)'   # what isn't pushed?
+omabackup repos-restore --dry-run                                       # what would be cloned?
+omabackup repos-restore <snapshot-id>                                   # clone from an older snapshot
+```
 
 ### Command line
 

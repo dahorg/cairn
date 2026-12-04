@@ -15,6 +15,10 @@
 #   omabackup backup [--manual]  Run a backup now, in the foreground (used by systemd)
 #   omabackup snapshots-refresh  Refresh the cached snapshot list and repository size
 #   omabackup restore <id>       Restore a snapshot into ~/omabackup-restore/<id>-<time>
+#   omabackup repos-scan         List git repos in the backed-up folders (JSON)
+#   omabackup repos-restore [snapshot] [--dry-run]
+#                                Clone repos from a backup's repo list that are
+#                                missing on disk (interactive, run in a terminal)
 #   omabackup pick-folder        Folder chooser (zenity); prints the chosen path
 #   omabackup open-log           Follow the backup log in a terminal
 #   omabackup log [lines]        Print recent log lines
@@ -33,6 +37,7 @@ readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omabackup"
 readonly LAST="$STATE_DIR/last.json"
 readonly PROGRESS="$STATE_DIR/progress.json"
 readonly SNAPSHOTS="$STATE_DIR/snapshots.json"
+readonly REPOS="$STATE_DIR/repos.json"
 readonly UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 readonly RUNTIME_DIR="${XDG_RUNTIME_DIR:-$STATE_DIR}"
 readonly LOCK="$RUNTIME_DIR/omabackup.lock"
@@ -61,13 +66,19 @@ default_config() {
   "excludes": ["~/.cache", "**/node_modules", "**/.venv", "**/target", "*.tmp"],
   "schedule": { "frequency": "off", "time": "02:00", "weekday": "Mon" },
   "retention": { "keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6 },
-  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true }
+  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true }
 }
 JSON
 }
 
 ensure_config() {
-  [[ -f $CONFIG ]] && return 0
+  if [[ -f $CONFIG ]]; then
+    # Fill in settings added by newer plugin versions; user values win.
+    local merged
+    merged=$(jq --argjson defaults "$(default_config)" '$defaults * .' "$CONFIG" 2>/dev/null) || return 0
+    [[ $merged == "$(jq . "$CONFIG")" ]] || printf '%s\n' "$merged" | atomic_write "$CONFIG"
+    return 0
+  fi
   mkdir -p -- "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
   default_config | atomic_write "$CONFIG"
 }
@@ -106,7 +117,7 @@ normalize_config() {
         },
         options: {
           oneFileSystem: $c.options.oneFileSystem, skipOnBattery: $c.options.skipOnBattery,
-          notify: $c.options.notify
+          notify: $c.options.notify, repoManifest: $c.options.repoManifest
         }
       } end'
 }
@@ -273,6 +284,15 @@ cmd_backup() {
   fi
   while IFS= read -r p; do excludes+=(--exclude "$(expand_home "$p")"); done < <(cfg '.excludes[]')
 
+  if [[ $(cfg '.options.repoManifest') == true ]]; then
+    if cmd_repos_scan >/dev/null; then
+      paths+=("$REPOS")
+      log "repository list: $(jq -r '.count' "$REPOS") git repositories"
+    else
+      log "could not build the repository list; continuing without it"
+    fi
+  fi
+
   args=(backup --json --tag omabackup --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
   [[ $(cfg '.options.oneFileSystem') == true ]] && args+=(--one-file-system)
 
@@ -329,6 +349,159 @@ cmd_backup() {
 
   forget_old
   cmd_snapshots_refresh >/dev/null || true
+}
+
+# Directories never worth descending into when looking for repositories.
+readonly SCAN_PRUNE=(node_modules .terraform .terragrunt-cache .venv venv .cache .next target __pycache__)
+
+# Remove "user:token@" from http(s)/ssh URLs so credentials never reach the
+# repo list, the panel or the backup. scp-style "git@host:path" is kept.
+sanitize_url() {
+  local url=$1
+  if [[ $url =~ ^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@(.*)$ ]]; then
+    url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  fi
+  printf '%s' "$url"
+}
+
+# git without repository-configured helpers that could run programs on read.
+g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$@"; }
+
+repo_entry() { # repo_entry <repo-dir> <git-entry>
+  local dir=$1 entry=$2 kind=repo branch="" head="" remote="" url="" dirty=false unpushed=0 stashes=0 display
+  if [[ -f $entry ]]; then
+    case "$(head -n1 -- "$entry" 2>/dev/null)" in
+      *"/modules/"*) return 0 ;;           # submodule: the parent re-clones it
+      *) kind=worktree ;;
+    esac
+  fi
+  branch=$(g "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)
+  head=$(g "$dir" rev-parse --short HEAD 2>/dev/null || true)
+  if [[ -n $branch ]]; then remote=$(g "$dir" config --get "branch.$branch.remote" 2>/dev/null || true); fi
+  [[ -n $remote ]] || remote=$(g "$dir" remote 2>/dev/null | grep -m1 -x origin || g "$dir" remote 2>/dev/null | head -n1)
+  [[ -n $remote ]] && url=$(sanitize_url "$(g "$dir" remote get-url "$remote" 2>/dev/null || true)")
+  [[ -n $(timeout 15 git -c core.fsmonitor=false -C "$dir" status --porcelain 2>/dev/null | head -n1) ]] && dirty=true
+  if [[ -n $head ]]; then
+    unpushed=$(g "$dir" rev-list --count HEAD --not --remotes 2>/dev/null || echo 0)
+  fi
+  stashes=$(g "$dir" stash list 2>/dev/null | wc -l)
+  display=$dir
+  [[ $dir == "$HOME" ]] && display="~"
+  # shellcheck disable=SC2088 # store a literal "~/" so the list stays portable
+  [[ $dir == "$HOME/"* ]] && display="~/${dir#"$HOME/"}"
+  jq -nc --arg path "$display" --arg kind "$kind" --arg branch "$branch" --arg head "$head" \
+    --arg remote "$remote" --arg url "$url" --argjson dirty "$dirty" \
+    --argjson unpushed "${unpushed:-0}" --argjson stashes "${stashes:-0}" \
+    '{path: $path, kind: $kind, branch: $branch, head: $head, remote: $remote, url: $url,
+      dirty: $dirty, unpushed: $unpushed, stashes: $stashes}'
+}
+
+cmd_repos_scan() {
+  ensure_config
+  local -a prune=() roots=()
+  local name p entry
+  for name in "${SCAN_PRUNE[@]}"; do prune+=(-name "$name" -o); done
+  while IFS= read -r p; do
+    p=$(expand_home "$p")
+    [[ -d $p ]] && roots+=("$p")
+  done < <(cfg '.paths[]')
+  {
+    if ((${#roots[@]} > 0)); then
+      timeout 120 find "${roots[@]}" -maxdepth 6 \( -type d \( "${prune[@]:0:${#prune[@]}-1}" \) -prune \) \
+        -o -name .git \( -type d -o -type f \) -print -prune 2>/dev/null | sort -u
+    fi
+  } | while IFS= read -r entry; do
+    repo_entry "$(dirname -- "$entry")" "$entry"
+  done | jq -sc --argjson now "$(now)" '
+    {
+      scannedAt: $now, count: length,
+      dirty: (map(select(.dirty)) | length),
+      unpushed: (map(select(.unpushed > 0 or .stashes > 0)) | length),
+      noRemote: (map(select(.url == "")) | length),
+      items: sort_by(.path)
+    }' | atomic_write "$REPOS"
+  cat "$REPOS"
+}
+
+valid_clone_url() { # https, ssh and scp-style only; never ext::, file or options
+  [[ $1 =~ ^(https://|ssh://|git://)[A-Za-z0-9._~@:%-]+(/.*)?$ ]] \
+    || [[ $1 =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._~/-]+$ ]]
+}
+
+repos_restore_cleanup() {
+  [[ -n ${REPOS_MANIFEST:-} ]] && rm -f -- "$REPOS_MANIFEST"
+  if [[ ${REPOS_PAUSE:-0} == 1 ]]; then echo; read -r -p "Press Enter to close. " _; fi
+}
+
+cmd_repos_restore() {
+  local snapshot=latest dry_run=false arg
+  REPOS_PAUSE=0 REPOS_MANIFEST=""
+  trap repos_restore_cleanup EXIT
+  for arg in "$@"; do
+    case $arg in
+      --pause) REPOS_PAUSE=1 ;;
+      --dry-run) dry_run=true ;;
+      latest) snapshot=latest ;;
+      *) [[ $arg =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id: $arg"; snapshot=$arg ;;
+    esac
+  done
+  ensure_config
+  have_restic || die "restic is not installed"
+  local RESTIC manifest
+  restic_args
+  mkdir -p -- "$RUNTIME_DIR"
+  manifest=$(mktemp -- "$RUNTIME_DIR/omabackup-repos.XXXXXX") || die "could not create a temp file"
+  REPOS_MANIFEST=$manifest
+  echo "Reading the repository list from snapshot '$snapshot'…"
+  local stored="$REPOS"
+  if ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
+    # Made under another user or state directory: look the list up by name.
+    stored=$("${RESTIC[@]}" ls --json "$snapshot" 2>/dev/null \
+      | jq -r 'select(.struct_type == "node" and .type == "file" and (.path | endswith("/omabackup/repos.json"))) | .path' \
+      | head -n1)
+    if [[ -z $stored ]] || ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
+      die "snapshot '$snapshot' has no repository list (it was made before this feature, or with it turned off)"
+    fi
+  fi
+  jq -e '.items | type == "array"' "$manifest" >/dev/null 2>&1 || die "the repository list in the snapshot is unreadable"
+
+  local -a todo=()
+  local line path url branch kind target
+  local skipped_exist=0 skipped_other=0
+  while IFS=$'\t' read -r path url branch kind; do
+    target=$(expand_home "$path")
+    # shellcheck disable=SC2088 # entries are stored with a literal "~/" prefix
+    if [[ $path != "~/"* || $path == *".."* ]]; then ((skipped_other++)); continue; fi
+    if [[ -e $target ]]; then ((skipped_exist++)); continue; fi
+    if [[ $kind != repo ]]; then echo "  skip  $path (git worktree; recreate it with 'git worktree add')"; ((skipped_other++)); continue; fi
+    if [[ -z $url ]]; then echo "  skip  $path (no remote; restore it from the snapshot instead)"; ((skipped_other++)); continue; fi
+    if ! valid_clone_url "$url"; then echo "  skip  $path (unsupported remote URL)"; ((skipped_other++)); continue; fi
+    todo+=("$path"$'\t'"$url"$'\t'"$branch")
+  done < <(jq -r '.items[] | [.path, .url, .branch, .kind] | @tsv' "$manifest")
+
+  echo
+  echo "${#todo[@]} repositories to clone, $skipped_exist already present, $skipped_other skipped."
+  ((${#todo[@]} > 0)) || return 0
+  for line in "${todo[@]}"; do IFS=$'\t' read -r path url branch <<<"$line"; echo "  clone $url → $path${branch:+ ($branch)}"; done
+  [[ $dry_run == true ]] && return 0
+
+  echo
+  read -r -p "Clone them now? [y/N] " arg
+  [[ $arg == [yY]* ]] || { echo "Nothing cloned."; return 0; }
+
+  local ok=0 failed=0
+  for line in "${todo[@]}"; do
+    IFS=$'\t' read -r path url branch <<<"$line"
+    target=$(expand_home "$path")
+    mkdir -p -- "$(dirname -- "$target")"
+    echo; echo "==> $path"
+    if [[ -n $branch ]] && git clone --branch "$branch" -- "$url" "$target" 2>/dev/null; then ((ok++))
+    elif git clone -- "$url" "$target"; then ((ok++))
+    else ((failed++)); fi
+  done
+  echo
+  echo "Done: $ok cloned, $failed failed. Uncommitted work and git-ignored files (.env and similar) are in the snapshot itself; use Restore in the panel to get them."
+  notify normal "Repositories cloned" "$ok cloned, $failed failed"
 }
 
 forget_old() {
@@ -503,7 +676,8 @@ cmd_status() {
     --slurpfile config "$CONFIG" \
     --slurpfile last <(cat "$LAST" 2>/dev/null || echo null) \
     --slurpfile progress <( ([[ $running == true ]] && cat "$PROGRESS" 2>/dev/null) || echo null) \
-    --slurpfile snapshots <(cat "$SNAPSHOTS" 2>/dev/null || echo null) '
+    --slurpfile snapshots <(cat "$SNAPSHOTS" 2>/dev/null || echo null) \
+    --slurpfile repos <(cat "$REPOS" 2>/dev/null || echo null) '
     {
       version: $version,
       resticInstalled: ($restic != ""), resticVersion: $restic,
@@ -512,12 +686,12 @@ cmd_status() {
       configured: (($config[0].repository | length) > 0 and ($config[0].paths | length) > 0),
       running: $running, restoring: $restoring,
       scheduleActive: $timer, nextRun: $next,
-      progress: $progress[0], last: $last[0], snapshots: $snapshots[0],
+      progress: $progress[0], last: $last[0], snapshots: $snapshots[0], repos: $repos[0],
       config: $config[0]
     }'
 }
 
-usage() { sed -n '3,25p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,29p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local command=${1:-help}
@@ -534,6 +708,9 @@ main() {
     snapshots-refresh) cmd_snapshots_refresh ;;
     restore) cmd_restore "$@" ;;
     restore-run) cmd_restore_run "$@" ;;
+    repos-scan) cmd_repos_scan ;;
+    repos-restore) cmd_repos_restore "$@" ;;
+    repos-restore-terminal) exec xdg-terminal-exec --app-id=omabackup.repos -- "$SELF" repos-restore --pause "$@" ;;
     pick-folder) cmd_pick_folder ;;
     log) cmd_log "$@" ;;
     open-log) cmd_open_log ;;

@@ -32,6 +32,9 @@ Ui.Panel {
   readonly property var progress: status.progress || ({})
   readonly property var snapshots: status.snapshots || ({})
   readonly property var snapshotItems: Array.isArray(snapshots.items) ? snapshots.items : []
+  readonly property var repos: status.repos || ({})
+  readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
+  property bool showAllRepos: false
   readonly property var cfg: draft || status.config || ({})
   readonly property var schedule: cfg.schedule || ({})
   readonly property var retention: cfg.retention || ({})
@@ -225,6 +228,32 @@ Ui.Panel {
     helper(["pick-folder"], null, function(ok, out) {
       if (ok) root.addPath(String(out).trim())
     })
+  }
+
+  function scanRepos() {
+    if (busy) return
+    busy = true
+    helper(["repos-scan"], null, function(ok, out, err) {
+      root.busy = false
+      if (!ok) root.showMessage(err || strings.t("msg.scanFailed"), true)
+      root.refresh()
+    })
+  }
+
+  // Interactive: lists what would be cloned and asks before cloning, in a
+  // terminal so SSH passphrases and host-key prompts work.
+  function cloneMissingRepos() {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "repos-restore-terminal"])
+  }
+
+  function repoBadges(repo) {
+    const badges = []
+    if (repo.kind === "worktree") badges.push(strings.t("repos.worktree"))
+    if (!repo.url) badges.push(strings.t("repos.noRemote"))
+    if (repo.dirty) badges.push(strings.t("repos.dirty"))
+    if (Number(repo.unpushed) > 0) badges.push(strings.tn("repos.unpushed", Number(repo.unpushed)).arg(Commons.I18n.formatNumber(Number(repo.unpushed))))
+    if (Number(repo.stashes) > 0) badges.push(strings.tn("repos.stashes", Number(repo.stashes)).arg(Commons.I18n.formatNumber(Number(repo.stashes))))
+    return badges
   }
 
   function openLog() { Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "open-log"]) }
@@ -797,6 +826,110 @@ Ui.Panel {
                 onClicked: if (root.addExclude(excludeInput.text)) excludeInput.text = ""
               }
             }
+
+            // Git repositories found in the folders above. Their list goes
+            // into every backup so "Clone missing repos" can rebuild them.
+            Ui.PanelSeparator { visible: root.options.repoManifest === true; width: parent.width; foreground: root.fg }
+
+            Item {
+              visible: root.options.repoManifest === true
+              width: parent.width
+              height: Math.max(reposHeader.implicitHeight, scanButton.size)
+
+              Header {
+                id: reposHeader
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("repos.title")
+              }
+
+              Ui.PanelActionButton {
+                id: scanButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: String.fromCodePoint(0xF0450) // refresh
+                tooltipText: strings.t("repos.scan")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                enabled: !root.busy
+                onClicked: root.scanRepos()
+              }
+            }
+
+            Hint {
+              visible: root.options.repoManifest === true
+              width: parent.width
+              text: root.repos.count === undefined
+                ? strings.t("repos.notScanned")
+                : strings.tn("repos.summary", Number(root.repos.count))
+                    .arg(Commons.I18n.formatNumber(Number(root.repos.count)))
+                  + (Number(root.repos.dirty || 0) + Number(root.repos.unpushed || 0) > 0
+                    ? "  ·  " + strings.t("repos.attention")
+                        .arg(Commons.I18n.formatNumber(Number(root.repos.dirty || 0)))
+                        .arg(Commons.I18n.formatNumber(Number(root.repos.unpushed || 0)))
+                    : "")
+            }
+
+            Repeater {
+              model: root.options.repoManifest === true
+                ? (root.showAllRepos ? root.repoItems : root.repoItems.filter(function(r) {
+                    return r.dirty || Number(r.unpushed) > 0 || Number(r.stashes) > 0 || !r.url || r.kind !== "repo"
+                  }))
+                : []
+
+              delegate: Column {
+                id: repoRow
+                required property var modelData
+                width: contentColumn.width
+
+                Label {
+                  width: parent.width
+                  elide: Text.ElideMiddle
+                  text: String(repoRow.modelData.path) + (repoRow.modelData.branch ? "  (" + String(repoRow.modelData.branch) + ")" : "")
+                }
+
+                Label {
+                  width: parent.width
+                  elide: Text.ElideMiddle
+                  font.pixelSize: Style.font.caption
+                  color: root.repoBadges(repoRow.modelData).length > 0 ? root.accent : root.dim
+                  text: root.repoBadges(repoRow.modelData).length > 0
+                    ? root.repoBadges(repoRow.modelData).join("  ·  ")
+                    : String(repoRow.modelData.url || "")
+                }
+              }
+            }
+
+            Flow {
+              visible: root.options.repoManifest === true && root.repoItems.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.Button {
+                text: root.showAllRepos ? strings.t("repos.showAttention") : strings.t("repos.showAll")
+                foreground: root.fg
+                accent: root.accent
+                fontSize: Style.font.bodySmall
+                onClicked: root.showAllRepos = !root.showAllRepos
+              }
+
+              Ui.Button {
+                text: strings.t("repos.clone")
+                tooltipText: strings.t("repos.cloneHint")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                fontSize: Style.font.bodySmall
+                enabled: root.status.resticInstalled === true && root.status.passwordSet === true
+                onClicked: root.cloneMissingRepos()
+              }
+            }
+
+            Hint {
+              visible: root.options.repoManifest === true && root.repoItems.length > 0
+              width: parent.width
+              text: strings.t("repos.hint")
+            }
           }
 
           // ---- schedule ------------------------------------------------
@@ -911,7 +1044,7 @@ Ui.Panel {
             Header { text: strings.t("options.title") }
 
             Repeater {
-              model: ["skipOnBattery", "notify", "oneFileSystem"]
+              model: ["skipOnBattery", "notify", "oneFileSystem", "repoManifest"]
 
               delegate: Ui.Toggle {
                 id: optionToggle
