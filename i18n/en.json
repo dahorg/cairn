@@ -162,5 +162,6 @@
   "repos.clone": "Clone missing repos…",
   "repos.cloneHint": "Opens a terminal, lists repos from the latest backup that are missing here, and asks before cloning",
   "repos.hint": "Everything is still backed up in full, including uncommitted and unpushed work. Cloning is for rebuilding ~/dev quickly on a new machine.",
-  "msg.scanFailed": "Could not scan for repositories."
+  "msg.scanFailed": "Could not scan for repositories.",
+  "overview.diskMissing": "Backup disk not connected (%1). Scheduled backups are skipped until it's plugged in."
 }
