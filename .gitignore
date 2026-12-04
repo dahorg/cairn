@@ -1,0 +1,18 @@
+# Runtime data never lives in this folder, but guard against accidents:
+# passwords, local configs, restic repositories and editor/OS noise.
+repo-password
+*.password
+*password*.txt
+config.json
+!manifest.json
+.env
+.env.*
+*.key
+*.pem
+/restic-repo/
+/repo/
+*.log
+*.swp
+*~
+.DS_Store
+/.qmlls.ini
