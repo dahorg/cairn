@@ -1,0 +1,1086 @@
+import QtQuick
+import Quickshell
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui as Ui
+
+// Backup panel: status, manual jobs, snapshots, folders, schedule and
+// repository settings. All work is delegated to bin/omabackup through the
+// host widget's runHelper(); edits are kept in `draft` until saved.
+Ui.Panel {
+  id: root
+  moduleName: "io.github.dahorg.omabackup"
+  ipcTarget: "io.github.dahorg.omabackup"
+  manageIpc: false
+
+  property var anchorItem: null
+  property var hostWidget: null
+
+  property string tab: "overview"
+  property var draft: null
+  property bool dirty: false
+  property bool busy: false
+  property string message: ""
+  property bool messageIsError: false
+
+  readonly property var barIdentity: hostWidget || root
+  readonly property var status: hostWidget ? hostWidget.status : ({})
+  readonly property bool statusLoaded: hostWidget ? hostWidget.statusLoaded === true : false
+  readonly property bool running: status.running === true
+  readonly property bool restoring: status.restoring === true
+  readonly property var last: status.last || null
+  readonly property var progress: status.progress || ({})
+  readonly property var snapshots: status.snapshots || ({})
+  readonly property var snapshotItems: Array.isArray(snapshots.items) ? snapshots.items : []
+  readonly property var cfg: draft || status.config || ({})
+  readonly property var schedule: cfg.schedule || ({})
+  readonly property var retention: cfg.retention || ({})
+  readonly property var options: cfg.options || ({})
+
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.62)
+  readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.10)
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: Commons.Color.urgent
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool editing: pathInput.activeFocus || excludeInput.activeFocus || timeInput.activeFocus
+    || repoInput.activeFocus || passwordInput.activeFocus
+  readonly property var tabs: ["overview", "folders", "schedule", "repository"]
+  // Rebuildable dependency and build folders. Deliberately narrow: no bare
+  // "bin", "build", "dist" or "vendor", which often hold real source.
+  readonly property var developerExcludes: [
+    "**/.terraform", "**/.terragrunt-cache", "**/node_modules", "**/.next", "**/.nuxt",
+    "**/.svelte-kit", "**/.angular", "**/.turbo", "**/.parcel-cache", "**/.venv", "**/venv",
+    "**/__pycache__", "**/.pytest_cache", "**/.mypy_cache", "**/.ruff_cache", "**/.tox",
+    "**/.gradle", "**/target", "**/bin/Debug", "**/bin/Release", "**/obj", "**/.direnv", "**/.cache"
+  ]
+  readonly property int missingDeveloperExcludes: developerExcludes.filter(function(p) {
+    return (cfg.excludes || []).indexOf(p) < 0
+  }).length
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  // Inline components cannot see this file's ids, so they read theme
+  // singletons directly; callers override colour where needed.
+  component Label: Text {
+    textFormat: Text.PlainText
+    color: Commons.Color.foreground
+    font.family: Style.font.family
+    font.pixelSize: Style.font.body
+    elide: Text.ElideRight
+    wrapMode: Text.NoWrap
+  }
+
+  component Hint: Label {
+    color: Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.62)
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.Wrap
+    elide: Text.ElideNone
+  }
+
+  component Header: Ui.PanelSectionHeader {
+    foreground: Commons.Color.foreground
+    fontFamily: Style.font.family
+  }
+
+  // ------------------------------------------------------------- actions --
+
+  function open() {
+    if (!dirty) resetDraft()
+    message = ""
+    root.controller.show()
+  }
+
+  function close() { root.controller.hide() }
+
+  function switchPanel(direction) {
+    if (root.bar && typeof root.bar.switchPanelFrom === "function")
+      return root.bar.switchPanelFrom(root.barIdentity, direction)
+    return false
+  }
+
+  function moveTab(delta) {
+    var index = tabs.indexOf(tab)
+    tab = tabs[(index + delta + tabs.length) % tabs.length]
+  }
+
+  function helper(args, input, done) {
+    if (!hostWidget) return
+    hostWidget.runHelper(args, input, done)
+  }
+
+  function refresh() { if (hostWidget) hostWidget.refresh() }
+
+  function showMessage(text, isError) {
+    message = String(text || "").trim().split("\n").slice(-3).join("\n").substring(0, 400)
+    messageIsError = isError === true
+  }
+
+  function resetDraft() {
+    draft = status.config ? JSON.parse(JSON.stringify(status.config)) : null
+    dirty = false
+  }
+
+  function edit(mutator) {
+    var next = JSON.parse(JSON.stringify(cfg))
+    mutator(next)
+    draft = next
+    dirty = true
+  }
+
+  function save() {
+    if (!draft || busy) return
+    busy = true
+    helper(["config-set"], JSON.stringify(draft), function(ok, out, err) {
+      root.busy = false
+      if (ok) {
+        root.dirty = false
+        root.showMessage(strings.t("msg.saved"), false)
+        root.refresh()
+      } else {
+        root.showMessage(err || strings.t("msg.saveFailed"), true)
+      }
+    })
+  }
+
+  function startBackup() {
+    if (dirty) { showMessage(strings.t("msg.saveFirst"), true); return }
+    helper(["start"], null, function(ok, out, err) {
+      if (ok) root.showMessage(strings.t("msg.started"), false)
+      else root.showMessage(err || strings.t("msg.startFailed"), true)
+      root.refresh()
+    })
+  }
+
+  function stopBackup() {
+    helper(["stop"], null, function(ok, out, err) {
+      root.showMessage(ok ? strings.t("msg.stopped") : err, !ok)
+      root.refresh()
+    })
+  }
+
+  function refreshSnapshots() {
+    if (busy) return
+    busy = true
+    showMessage(strings.t("msg.loadingSnapshots"), false)
+    helper(["snapshots-refresh"], null, function(ok, out, err) {
+      root.busy = false
+      root.showMessage(ok ? "" : (err || strings.t("msg.snapshotsFailed")), !ok)
+      root.refresh()
+    })
+  }
+
+  function restore(id) {
+    helper(["restore", String(id)], null, function(ok, out, err) {
+      if (ok) root.showMessage(strings.t("msg.restoring").arg(String(out).trim()), false)
+      else root.showMessage(err || strings.t("msg.restoreFailed"), true)
+      root.refresh()
+    })
+  }
+
+  function initRepository() {
+    if (dirty) { showMessage(strings.t("msg.saveFirst"), true); return }
+    busy = true
+    showMessage(strings.t("msg.initialising"), false)
+    helper(["init"], null, function(ok, out, err) {
+      root.busy = false
+      root.showMessage(ok ? strings.t("msg.initialised") : (err || out), !ok)
+      if (ok) root.refreshSnapshots()
+    })
+  }
+
+  function savePassword() {
+    var value = passwordInput.text
+    if (value === "") return
+    passwordInput.text = ""
+    helper(["password-set"], value + "\n", function(ok, out, err) {
+      var where = String(out).trim() === "keyring" ? strings.t("repo.passwordKeyring") : strings.t("repo.passwordFile")
+      root.showMessage(ok ? strings.t("msg.passwordSaved").arg(where) : (err || strings.t("msg.passwordFailed")), !ok)
+      root.refresh()
+    })
+  }
+
+  function addPath(value) {
+    var path = String(value || "").trim()
+    if (path === "") return false
+    if (!/^(~|~\/.*|\/.*)$/.test(path)) { showMessage(strings.t("msg.pathInvalid"), true); return false }
+    edit(function(next) { if (next.paths.indexOf(path) < 0) next.paths.push(path) })
+    return true
+  }
+
+  function addExclude(value) {
+    var pattern = String(value || "").trim()
+    if (pattern === "") return false
+    edit(function(next) { if (next.excludes.indexOf(pattern) < 0) next.excludes.push(pattern) })
+    return true
+  }
+
+  function addDeveloperExcludes() {
+    edit(function(next) {
+      developerExcludes.forEach(function(p) { if (next.excludes.indexOf(p) < 0) next.excludes.push(p) })
+    })
+  }
+
+  function browseFolder() {
+    helper(["pick-folder"], null, function(ok, out) {
+      if (ok) root.addPath(String(out).trim())
+    })
+  }
+
+  function openLog() { Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "open-log"]) }
+
+  function installRestic() { Quickshell.execDetached(["xdg-terminal-exec", "--", "omarchy", "pkg", "add", "restic"]) }
+
+  // ---------------------------------------------------------- formatting --
+
+  function formatBytes(bytes) {
+    var value = Number(bytes || 0)
+    var units = ["B", "KB", "MB", "GB", "TB"]
+    var unit = 0
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++ }
+    return Commons.I18n.formatNumber(value, unit === 0 || value >= 100 ? 0 : 1) + " " + units[unit]
+  }
+
+  function formatDate(value) {
+    if (!value) return "–"
+    var date = typeof value === "number" ? new Date(value * 1000) : new Date(String(value))
+    if (isNaN(date.getTime())) return "–"
+    return date.toLocaleString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
+  }
+
+  function relative(epochSeconds) {
+    return hostWidget ? hostWidget.relativeTime(epochSeconds) : ""
+  }
+
+  function formatDuration(seconds) {
+    var s = Math.max(0, Math.round(Number(seconds || 0)))
+    if (s < 60) return strings.t("time.seconds").arg(Commons.I18n.formatNumber(s))
+    var minutes = Math.round(s / 60)
+    if (minutes < 120) return strings.tn("time.minutes", minutes).arg(Commons.I18n.formatNumber(minutes))
+    return strings.tn("time.hours", Math.round(minutes / 60)).arg(Commons.I18n.formatNumber(Math.round(minutes / 60)))
+  }
+
+  function headline() {
+    if (!statusLoaded) return strings.t("bar.loading")
+    if (running) return strings.t("overview.running")
+    if (restoring) return strings.t("bar.restoring")
+    if (!last) return strings.t("bar.never")
+    var when = relative(last.finishedAt)
+    if (last.result === "success") return strings.t("overview.lastSuccess").arg(when)
+    if (last.result === "warning") return strings.t("overview.lastWarning").arg(when)
+    if (last.result === "skipped") return strings.t("overview.lastSkipped").arg(when)
+    return strings.t("overview.lastFailed").arg(when)
+  }
+
+  function scheduleSummary() {
+    var frequency = String(status.config && status.config.schedule ? status.config.schedule.frequency : "off")
+    if (frequency === "off" || !status.scheduleActive) return strings.t("schedule.manualOnly")
+    return formatDate(status.nextRun)
+  }
+
+  Connections {
+    target: root.hostWidget
+    function onStatusChanged() { if (!root.dirty) root.resetDraft() }
+  }
+
+  // ---------------------------------------------------------------- view --
+
+  Ui.KeyboardPanel {
+    id: panel
+    anchorItem: root.anchorItem
+    owner: root.barIdentity
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(460))
+    contentHeight: panel.fittedContentHeight(contentColumn.implicitHeight)
+
+    Ui.PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      blocked: root.editing
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onMoveRequested: function(dx, dy) { if (dx !== 0) root.moveTab(dx) }
+      onTextKey: function(text) {
+        if (text === "r" || text === "R") root.refresh()
+        else if (text === "b" && !root.running) root.startBackup()
+      }
+
+      Flickable {
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: contentColumn.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        Column {
+          id: contentColumn
+          width: parent.width
+          spacing: Style.space(10)
+
+          // ---- header --------------------------------------------------
+          Item {
+            width: parent.width
+            height: Math.max(titleColumn.implicitHeight, primaryButton.implicitHeight)
+
+            Text {
+              id: heroGlyph
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.hostWidget ? root.hostWidget.currentGlyph : String.fromCodePoint(0xF006F)
+              color: root.running ? root.accent : (root.last && root.last.result === "failed" ? root.urgent : root.fg)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+            }
+
+            Column {
+              id: titleColumn
+              anchors.left: heroGlyph.right
+              anchors.leftMargin: Style.space(10)
+              anchors.right: primaryButton.left
+              anchors.rightMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+
+              Label {
+                width: parent.width
+                text: strings.t("title")
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
+
+              Label {
+                width: parent.width
+                text: root.headline()
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+
+            Ui.Button {
+              id: primaryButton
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.running ? strings.t("action.stop") : strings.t("action.backupNow")
+              foreground: root.fg
+              accent: root.accent
+              selected: !root.running
+              bordered: true
+              enabled: root.statusLoaded && (root.running || (root.status.configured === true
+                && root.status.resticInstalled === true && root.status.passwordSet === true))
+              onClicked: root.running ? root.stopBackup() : root.startBackup()
+            }
+          }
+
+          // ---- progress ------------------------------------------------
+          Column {
+            visible: root.running
+            width: parent.width
+            spacing: Style.space(4)
+
+            Rectangle {
+              width: parent.width
+              height: Style.space(6)
+              radius: height / 2
+              color: root.faint
+
+              Rectangle {
+                width: parent.width * Math.max(0, Math.min(100, Number(root.progress.percent || 0))) / 100
+                height: parent.height
+                radius: parent.radius
+                color: root.accent
+                Behavior on width { NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic } }
+              }
+            }
+
+            Label {
+              width: parent.width
+              color: root.dim
+              font.pixelSize: Style.font.caption
+              text: strings.t("progress.detail")
+                .arg(Commons.I18n.formatNumber(Number(root.progress.percent || 0)))
+                .arg(Commons.I18n.formatNumber(Number(root.progress.filesDone || 0)))
+                .arg(Commons.I18n.formatNumber(Number(root.progress.totalFiles || 0)))
+                .arg(root.formatBytes(root.progress.bytesDone))
+                .arg(root.formatBytes(root.progress.totalBytes))
+                + (Number(root.progress.secondsRemaining || 0) > 0
+                  ? "  ·  " + strings.t("progress.remaining").arg(root.formatDuration(root.progress.secondsRemaining)) : "")
+            }
+
+            Label {
+              width: parent.width
+              visible: String(root.progress.current || "") !== ""
+              color: root.dim
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideMiddle
+              text: String(root.progress.current || "")
+            }
+          }
+
+          // ---- tabs ----------------------------------------------------
+          Ui.ButtonGroup {
+            width: parent.width
+            value: root.tab
+            foreground: root.fg
+            accent: root.accent
+            fontFamily: root.fontFamily
+            focusable: false
+            options: [
+              { value: "overview", label: strings.t("tab.overview") },
+              { value: "folders", label: strings.t("tab.folders") },
+              { value: "schedule", label: strings.t("tab.schedule") },
+              { value: "repository", label: strings.t("tab.repository") }
+            ]
+            onChanged: function(value) { root.tab = value }
+          }
+
+          Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+          // ---- overview ------------------------------------------------
+          Column {
+            visible: root.tab === "overview"
+            width: parent.width
+            spacing: Style.space(10)
+
+            // Setup checklist, shown until restic, a repository and a password exist.
+            Column {
+              visible: root.statusLoaded && (root.status.resticInstalled !== true
+                || root.status.configured !== true || root.status.passwordSet !== true)
+              width: parent.width
+              spacing: Style.space(6)
+
+              Header { text: strings.t("setup.title") }
+
+              Repeater {
+                model: [
+                  { done: root.status.resticInstalled === true, text: strings.t("setup.restic"),
+                    action: strings.t("setup.install"), run: function() { root.installRestic() } },
+                  { done: String(root.cfg.repository || "") !== "", text: strings.t("setup.repository"),
+                    action: strings.t("setup.open"), run: function() { root.tab = "repository" } },
+                  { done: root.status.passwordSet === true, text: strings.t("setup.password"),
+                    action: strings.t("setup.open"), run: function() { root.tab = "repository" } },
+                  { done: (root.cfg.paths || []).length > 0, text: strings.t("setup.folders"),
+                    action: strings.t("setup.open"), run: function() { root.tab = "folders" } }
+                ]
+
+                delegate: Item {
+                  id: setupRow
+                  required property var modelData
+                  width: parent.width
+                  height: Math.max(setupLabel.implicitHeight, setupButton.implicitHeight)
+
+                  Label {
+                    id: setupLabel
+                    anchors.left: parent.left
+                    anchors.right: setupButton.left
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (setupRow.modelData.done ? String.fromCodePoint(0xF012C) : String.fromCodePoint(0xF0130))
+                      + "  " + setupRow.modelData.text
+                    color: setupRow.modelData.done ? root.dim : root.fg
+                  }
+
+                  Ui.Button {
+                    id: setupButton
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !setupRow.modelData.done
+                    text: setupRow.modelData.action
+                    foreground: root.fg
+                    accent: root.accent
+                    fontSize: Style.font.bodySmall
+                    onClicked: setupRow.modelData.run()
+                  }
+                }
+              }
+
+              Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+            }
+
+            // Stat tiles
+            Grid {
+              width: parent.width
+              columns: 2
+              columnSpacing: Style.space(10)
+              rowSpacing: Style.space(8)
+
+              Repeater {
+                model: [
+                  { label: strings.t("stat.nextRun"), value: root.scheduleSummary() },
+                  { label: strings.t("stat.snapshots"), value: root.snapshots.count !== undefined
+                    ? Commons.I18n.formatNumber(Number(root.snapshots.count)) : "–" },
+                  { label: strings.t("stat.repoSize"), value: Number(root.snapshots.repoSize || 0) > 0
+                    ? root.formatBytes(root.snapshots.repoSize) : "–" },
+                  { label: strings.t("stat.lastAdded"), value: root.last && root.last.result !== "failed"
+                    && root.last.result !== "skipped" ? root.formatBytes(root.last.dataAdded) : "–" }
+                ]
+
+                delegate: Rectangle {
+                  id: statTile
+                  required property var modelData
+                  width: (contentColumn.width - Style.space(10)) / 2
+                  height: statColumn.implicitHeight + Style.space(14)
+                  radius: Style.cornerRadius
+                  color: root.faint
+
+                  Column {
+                    id: statColumn
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    spacing: Style.space(2)
+
+                    Label { width: parent.width; text: statTile.modelData.label; color: root.dim; font.pixelSize: Style.font.caption }
+                    Label { width: parent.width; text: statTile.modelData.value; font.pixelSize: Style.font.subtitle; font.bold: true }
+                  }
+                }
+              }
+            }
+
+            Hint {
+              width: parent.width
+              visible: root.last !== null && String(root.last ? root.last.message : "") !== ""
+              color: root.last && root.last.result === "failed" ? root.urgent : root.dim
+              text: root.last ? String(root.last.message || "") : ""
+            }
+
+            // Snapshots
+            Item {
+              width: parent.width
+              height: Math.max(snapshotsHeader.implicitHeight, refreshButton.size)
+
+              Header {
+                id: snapshotsHeader
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("snapshots.title")
+              }
+
+              Ui.PanelActionButton {
+                id: refreshButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: String.fromCodePoint(0xF0450) // refresh
+                tooltipText: strings.t("snapshots.refresh")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                enabled: !root.busy && root.status.resticInstalled === true && root.status.configured === true
+                onClicked: root.refreshSnapshots()
+              }
+            }
+
+            Hint {
+              width: parent.width
+              visible: String(root.snapshots.error || "") !== ""
+              color: root.urgent
+              text: strings.t("snapshots.error").arg(String(root.snapshots.error || ""))
+            }
+
+            Hint {
+              width: parent.width
+              visible: root.snapshotItems.length === 0 && String(root.snapshots.error || "") === ""
+              text: strings.t("snapshots.empty")
+            }
+
+            Repeater {
+              model: root.snapshotItems.slice(0, 6)
+
+              delegate: Item {
+                id: snapshotRow
+                required property var modelData
+                width: contentColumn.width
+                height: Math.max(snapshotText.implicitHeight, restoreButton.implicitHeight)
+
+                Column {
+                  id: snapshotText
+                  anchors.left: parent.left
+                  anchors.right: restoreButton.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Label {
+                    width: parent.width
+                    text: root.formatDate(snapshotRow.modelData.time)
+                  }
+
+                  Label {
+                    width: parent.width
+                    color: root.dim
+                    font.pixelSize: Style.font.caption
+                    text: String(snapshotRow.modelData.id || "") + "  ·  "
+                      + strings.t("snapshots.added").arg(root.formatBytes(snapshotRow.modelData.dataAdded))
+                  }
+                }
+
+                Ui.Button {
+                  id: restoreButton
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t("action.restore")
+                  tooltipText: strings.t("snapshots.restoreHint")
+                  foreground: root.fg
+                  accent: root.accent
+                  fontSize: Style.font.bodySmall
+                  enabled: !root.restoring
+                  onClicked: root.restore(snapshotRow.modelData.id)
+                }
+              }
+            }
+          }
+
+          // ---- folders -------------------------------------------------
+          Column {
+            visible: root.tab === "folders"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Header { text: strings.t("folders.title") }
+
+            Hint {
+              width: parent.width
+              visible: (root.cfg.paths || []).length === 0
+              text: strings.t("folders.empty")
+            }
+
+            Repeater {
+              model: root.cfg.paths || []
+
+              delegate: Item {
+                id: pathRow
+                required property var modelData
+                width: contentColumn.width
+                height: Math.max(pathLabel.implicitHeight, removePath.size)
+
+                Label {
+                  id: pathLabel
+                  anchors.left: parent.left
+                  anchors.right: removePath.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  elide: Text.ElideMiddle
+                  text: String.fromCodePoint(0xF024B) + "  " + String(pathRow.modelData)
+                }
+
+                Ui.PanelActionButton {
+                  id: removePath
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: String.fromCodePoint(0xF0156) // close
+                  tooltipText: strings.t("action.remove")
+                  foreground: root.fg
+                  fontFamily: root.fontFamily
+                  onClicked: {
+                    var value = String(pathRow.modelData)
+                    root.edit(function(next) { next.paths = next.paths.filter(function(p) { return p !== value }) })
+                  }
+                }
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.TextField {
+                id: pathInput
+                width: parent.width - addPathButton.width - browseButton.width - parent.spacing * 2
+                placeholderText: strings.t("folders.placeholder")
+                foreground: root.fg
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                onAccepted: if (root.addPath(text)) text = ""
+                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+              }
+
+              Ui.Button {
+                id: addPathButton
+                text: strings.t("action.add")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                onClicked: if (root.addPath(pathInput.text)) pathInput.text = ""
+              }
+
+              Ui.Button {
+                id: browseButton
+                visible: root.status.folderPicker === true
+                width: visible ? implicitWidth : 0
+                text: strings.t("action.browse")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                onClicked: root.browseFolder()
+              }
+            }
+
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Header { text: strings.t("excludes.title") }
+            Hint { width: parent.width; text: strings.t("excludes.hint") }
+
+            Item {
+              visible: root.missingDeveloperExcludes > 0
+              width: parent.width
+              height: Math.max(presetHint.implicitHeight, presetButton.implicitHeight)
+
+              Hint {
+                id: presetHint
+                anchors.left: parent.left
+                anchors.right: presetButton.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("excludes.presetHint")
+              }
+
+              Ui.Button {
+                id: presetButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("excludes.preset")
+                tooltipText: root.developerExcludes.join("  ")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                fontSize: Style.font.bodySmall
+                onClicked: root.addDeveloperExcludes()
+              }
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.cfg.excludes || []
+
+                delegate: Ui.Button {
+                  id: excludeChip
+                  required property var modelData
+                  text: String(excludeChip.modelData) + "  " + String.fromCodePoint(0xF0156)
+                  tooltipText: strings.t("action.remove")
+                  foreground: root.fg
+                  accent: root.accent
+                  bordered: true
+                  fontSize: Style.font.bodySmall
+                  onClicked: {
+                    var value = String(excludeChip.modelData)
+                    root.edit(function(next) { next.excludes = next.excludes.filter(function(p) { return p !== value }) })
+                  }
+                }
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.TextField {
+                id: excludeInput
+                width: parent.width - addExcludeButton.width - parent.spacing
+                placeholderText: strings.t("excludes.placeholder")
+                foreground: root.fg
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                onAccepted: if (root.addExclude(text)) text = ""
+                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+              }
+
+              Ui.Button {
+                id: addExcludeButton
+                text: strings.t("action.add")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                onClicked: if (root.addExclude(excludeInput.text)) excludeInput.text = ""
+              }
+            }
+          }
+
+          // ---- schedule ------------------------------------------------
+          Column {
+            visible: root.tab === "schedule"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Header { text: strings.t("schedule.frequency") }
+
+            Ui.ButtonGroup {
+              width: parent.width
+              value: String(root.schedule.frequency || "off")
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              focusable: false
+              options: [
+                { value: "off", label: strings.t("schedule.off") },
+                { value: "hourly", label: strings.t("schedule.hourly") },
+                { value: "daily", label: strings.t("schedule.daily") },
+                { value: "weekly", label: strings.t("schedule.weekly") }
+              ]
+              onChanged: function(value) { root.edit(function(next) { next.schedule.frequency = value }) }
+            }
+
+            Row {
+              visible: String(root.schedule.frequency || "off") !== "off"
+              width: parent.width
+              spacing: Style.space(8)
+
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: String(root.schedule.frequency) === "hourly" ? strings.t("schedule.minute") : strings.t("schedule.time")
+              }
+
+              Ui.TextField {
+                id: timeInput
+                width: Style.space(90)
+                text: String(root.schedule.time || "02:00")
+                foreground: root.fg
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                validator: RegularExpressionValidator { regularExpression: /^([01][0-9]|2[0-3]):[0-5][0-9]$/ }
+                onEditingFinished: {
+                  var value = text
+                  if (acceptableInput && value !== String(root.schedule.time))
+                    root.edit(function(next) { next.schedule.time = value })
+                }
+                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+              }
+
+              Hint {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - timeInput.width - Style.space(120)
+                text: String(root.schedule.frequency) === "hourly"
+                  ? strings.t("schedule.hourlyHint").arg(String(root.schedule.time || "00:00").split(":")[1])
+                  : strings.t("schedule.timeHint")
+              }
+            }
+
+            Ui.ButtonGroup {
+              visible: String(root.schedule.frequency) === "weekly"
+              width: parent.width
+              value: String(root.schedule.weekday || "Mon")
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              focusable: false
+              options: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(function(day) {
+                return { value: day, label: strings.t("weekday." + day) }
+              })
+              onChanged: function(value) { root.edit(function(next) { next.schedule.weekday = value }) }
+            }
+
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Header { text: strings.t("retention.title") }
+            Hint { width: parent.width; text: strings.t("retention.hint") }
+
+            Grid {
+              width: parent.width
+              columns: 4
+              columnSpacing: Style.space(8)
+
+              Repeater {
+                model: ["keepLast", "keepDaily", "keepWeekly", "keepMonthly"]
+
+                delegate: Ui.NumberField {
+                  id: keepField
+                  required property string modelData
+                  label: strings.t("retention." + keepField.modelData)
+                  value: Number(root.retention[keepField.modelData] || 0)
+                  from: 0
+                  to: 999
+                  foreground: root.fg
+                  accent: root.accent
+                  fontFamily: root.fontFamily
+                  fieldWidth: (contentColumn.width - Style.space(24)) / 4
+                  onModified: function(value) {
+                    var key = keepField.modelData
+                    root.edit(function(next) { next.retention[key] = value })
+                  }
+                }
+              }
+            }
+
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Header { text: strings.t("options.title") }
+
+            Repeater {
+              model: ["skipOnBattery", "notify", "oneFileSystem"]
+
+              delegate: Ui.Toggle {
+                id: optionToggle
+                required property string modelData
+                width: contentColumn.width
+                label: strings.t("options." + optionToggle.modelData)
+                description: strings.t("options." + optionToggle.modelData + "Hint")
+                checked: root.options[optionToggle.modelData] === true
+                foreground: root.fg
+                accent: root.accent
+                fontFamily: root.fontFamily
+                onClicked: {
+                  var key = optionToggle.modelData
+                  root.edit(function(next) { next.options[key] = !next.options[key] })
+                }
+              }
+            }
+          }
+
+          // ---- repository ----------------------------------------------
+          Column {
+            visible: root.tab === "repository"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Header { text: strings.t("repo.location") }
+
+            Ui.TextField {
+              id: repoInput
+              width: parent.width
+              text: String(root.cfg.repository || "")
+              placeholderText: strings.t("repo.placeholder")
+              foreground: root.fg
+              accent: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              onEditingFinished: {
+                var value = text.trim()
+                if (value !== String(root.cfg.repository || ""))
+                  root.edit(function(next) { next.repository = value })
+              }
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+            }
+
+            Hint { width: parent.width; text: strings.t("repo.hint") }
+
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Header { text: strings.t("repo.password") }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.TextField {
+                id: passwordInput
+                width: parent.width - savePasswordButton.width - parent.spacing
+                password: true
+                placeholderText: root.status.passwordSet === true ? strings.t("repo.passwordReplace") : strings.t("repo.passwordNew")
+                foreground: root.fg
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                onAccepted: root.savePassword()
+                Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
+              }
+
+              Ui.Button {
+                id: savePasswordButton
+                text: strings.t("action.savePassword")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                enabled: passwordInput.text !== ""
+                onClicked: root.savePassword()
+              }
+            }
+
+            Hint {
+              width: parent.width
+              text: root.status.passwordSet === true
+                ? strings.t("repo.passwordStored").arg(root.status.passwordSource === "keyring"
+                  ? strings.t("repo.passwordKeyring") : strings.t("repo.passwordFile"))
+                : strings.t("repo.passwordMissing")
+            }
+
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.Button {
+                text: strings.t("action.init")
+                tooltipText: strings.t("repo.initHint")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                enabled: !root.busy && root.status.resticInstalled === true && root.status.passwordSet === true
+                  && String(root.status.config ? root.status.config.repository : "") !== ""
+                onClicked: root.initRepository()
+              }
+
+              Ui.Button {
+                text: strings.t("action.openLog")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                onClicked: root.openLog()
+              }
+            }
+
+            Hint {
+              width: parent.width
+              text: root.status.resticInstalled === true
+                ? strings.t("repo.resticVersion").arg(String(root.status.resticVersion || ""))
+                : strings.t("repo.resticMissing")
+            }
+          }
+
+          // ---- footer --------------------------------------------------
+          Label {
+            width: parent.width
+            visible: root.message !== ""
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+            maximumLineCount: 4
+            color: root.messageIsError ? root.urgent : root.dim
+            font.pixelSize: Style.font.caption
+            text: root.message
+          }
+
+          Item {
+            visible: root.dirty
+            width: parent.width
+            height: saveButton.implicitHeight
+
+            Label {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              text: strings.t("footer.unsaved")
+              color: root.dim
+            }
+
+            Row {
+              anchors.right: parent.right
+              spacing: Style.space(6)
+
+              Ui.Button {
+                text: strings.t("action.revert")
+                foreground: root.fg
+                accent: root.accent
+                onClicked: { root.resetDraft(); root.message = "" }
+              }
+
+              Ui.Button {
+                id: saveButton
+                text: strings.t("action.save")
+                foreground: root.fg
+                accent: root.accent
+                selected: true
+                bordered: true
+                enabled: !root.busy
+                onClicked: root.save()
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

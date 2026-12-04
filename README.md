@@ -1,0 +1,113 @@
+# omabackup: restic backups from the Omarchy bar
+
+An Omarchy shell plugin (`io.github.dahorg.omabackup`) that adds a backup icon
+to your bar. Click it to choose folders and exclude patterns, schedule
+automatic backups, run or stop a backup by hand, and browse or restore
+snapshots. Backups use [restic](https://restic.net), so they are encrypted,
+deduplicated and incremental.
+
+Requires Omarchy 4.5 or newer. It runs inside `omarchy-shell` (no second
+Quickshell process) and works on horizontal and vertical bars and with every
+theme.
+
+## Dependencies
+
+| Package | Needed for | Install |
+|---|---|---|
+| `restic` | all backups | `omarchy pkg add restic` |
+| `jq` | the helper script | ships with Omarchy |
+| `systemd` (user instance) | scheduling, background jobs | ships with Omarchy |
+| `libsecret` / `gnome-keyring` | storing the repository password | ships with Omarchy |
+| `zenity` (optional) | the "Browse…" folder picker | `omarchy pkg add zenity` |
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/dahorg/omabackup --enable
+```
+
+Or by hand:
+
+```bash
+git clone https://github.com/dahorg/omabackup ~/.config/omarchy/plugins/io.github.dahorg.omabackup
+omarchy plugin enable io.github.dahorg.omabackup
+```
+
+The icon lands in the right section of the bar. Move it with
+`omarchy bar move io.github.dahorg.omabackup --section <left|centerBegin|center|centerEnd|tray|right>`.
+
+## First-time setup
+
+Click the icon. The **Overview** tab shows a checklist until everything is in place:
+
+1. **Install restic.** The button opens a terminal running `omarchy pkg add restic`.
+2. **Repository** tab: enter where backups go. This can be a folder on an
+   external disk (`/run/media/$USER/Backup/restic`) or a restic URL such as
+   `sftp:user@host:/backups` (uses your SSH keys) or `rest:https://host/repo`.
+   Click **Save**.
+3. Enter a **repository password** and click **Save password**. It is stored in
+   your keyring (`secret-tool`). If no keyring is available, it goes in
+   `~/.config/omabackup/repo-password` with mode 600. **If you lose this
+   password, the backups cannot be read.**
+4. Click **Initialise repository**. Skip this if the location already holds a
+   restic repository.
+5. **Folders** tab: add folders, using **Browse…** or by typing `~/Projects`.
+
+## Usage
+
+| Where | What |
+|---|---|
+| Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
+| Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Restore**. |
+| Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. |
+| Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
+| Repository | Location, password, initialise, open the live log. |
+
+Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc closes.
+
+**Restore** never overwrites anything. It restores the snapshot into
+`~/omabackup-restore/<snapshot>-<time>/`, and you copy back what you need.
+For a single file you can also run
+`restic -r <repo> mount ~/mnt` and browse.
+
+### Command line
+
+Everything the panel does goes through `bin/omabackup`:
+
+```bash
+~/.config/omarchy/plugins/io.github.dahorg.omabackup/bin/omabackup help
+omabackup status | jq        # what the panel shows
+omabackup start              # background backup
+omabackup log 50             # recent log lines
+```
+
+## How it works
+
+* Settings: `~/.config/omabackup/config.json`. State (last run, progress,
+  snapshot cache): `~/.local/state/omabackup/`. None of it is stored in the
+  plugin folder.
+* Scheduled runs use a systemd **user** timer (`omabackup.timer`, with
+  `Persistent=true`, so a run missed while the machine was off happens at the
+  next boot). Manual runs are a transient `omabackup-manual.service`. Both run
+  at low CPU and I/O priority, and a lock in `$XDG_RUNTIME_DIR` stops two
+  backups overlapping. Logs go to the journal:
+  `journalctl --user -u omabackup -u omabackup-manual`.
+* No root, no sudo, nothing downloaded or executed from the network. Values
+  from the panel reach the helper as separate arguments or JSON on stdin and
+  are validated before use. Folder and file names are shown as plain text.
+
+## Removal
+
+```bash
+~/.config/omarchy/plugins/io.github.dahorg.omabackup/bin/omabackup uninstall   # stop and remove the timer
+omarchy plugin remove io.github.dahorg.omabackup
+```
+
+Optionally also delete your settings and state:
+`~/.config/omabackup/`, `~/.local/state/omabackup/`, and the keyring entry
+(`secret-tool clear service omabackup kind restic-password`). Your restic
+repository and its backups are never touched.
+
+## License
+
+MIT
