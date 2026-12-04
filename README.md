@@ -12,6 +12,19 @@ Requires Omarchy 4.5 or newer. It runs inside `omarchy-shell` (no second
 Quickshell process) and works on horizontal and vertical bars and with every
 theme.
 
+<table>
+  <tr>
+    <td align="center"><a href="docs/screenshots/overview.png"><img src="docs/screenshots/overview.png" width="270" alt="Overview tab: next backup, snapshot count, repository size and recent snapshots with Restore buttons"></a><br><sub><b>Overview</b></sub></td>
+    <td align="center"><a href="docs/screenshots/schedule.png"><img src="docs/screenshots/schedule.png" width="270" alt="Schedule tab: daily run time, snapshot retention and options"></a><br><sub><b>Schedule</b></sub></td>
+    <td align="center"><a href="docs/screenshots/repository.png"><img src="docs/screenshots/repository.png" width="270" alt="Repository tab: location, password and initialise"></a><br><sub><b>Repository</b></sub></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Folders</b> tab: folders, exclude patterns and the git repository overview (tall screenshot)</summary>
+<p align="center"><img src="docs/screenshots/folders.png" width="400" alt="Folders tab: folders to back up, exclude patterns and a list of git repositories flagging uncommitted and unpushed work"></p>
+</details>
+
 ## Dependencies
 
 | Package | Needed for | Install |
