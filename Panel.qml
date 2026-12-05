@@ -35,6 +35,15 @@ Ui.Panel {
   readonly property var repos: status.repos || ({})
   readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
   property bool showAllRepos: false
+  // Per-snapshot change lists from `omabackup changes`, keyed by short id:
+  // { loading: true } | { error: "…" } | the helper's JSON.
+  property var changes: ({})
+  property string changesOpen: ""
+  property bool changesShowAll: false
+  readonly property int changesPreview: 12
+  readonly property real snapshotsUpdatedAt: Number(snapshots.updatedAt || 0)
+  // Retention may remove the snapshot a list was compared against.
+  onSnapshotsUpdatedAtChanged: changes = ({})
   readonly property var cfg: draft || status.config || ({})
   readonly property var schedule: cfg.schedule || ({})
   readonly property var retention: cfg.retention || ({})
@@ -171,6 +180,61 @@ Ui.Panel {
       root.showMessage(ok ? "" : (err || strings.t("msg.snapshotsFailed")), !ok)
       root.refresh()
     })
+  }
+
+  function setChanges(id, value) {
+    var next = Object.assign({}, changes)
+    next[id] = value
+    changes = next
+  }
+
+  function toggleChanges(id) {
+    var key = String(id)
+    changesShowAll = false
+    if (changesOpen === key) { changesOpen = ""; return }
+    changesOpen = key
+    var current = changes[key]
+    if (current && !current.error) return
+    setChanges(key, { loading: true })
+    helper(["changes", key], null, function(ok, out, err) {
+      var result = null
+      if (ok) {
+        try { result = JSON.parse(String(out)) } catch (error) { result = null }
+      }
+      if (!result) {
+        var reason = String(err || "").trim().replace(/^omabackup: /, "")
+        result = { error: reason !== "" ? reason : strings.t("changes.failed") }
+      }
+      root.setChanges(key, result)
+    })
+  }
+
+  function openChangesInTerminal(id) {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "changes-terminal", String(id)])
+  }
+
+  function changeGlyph(change) {
+    if (change === "+") return "+"
+    if (change === "-") return "\u2212"
+    return String(change || "?")
+  }
+
+  function changeColor(change) {
+    if (change === "+") return accent
+    if (change === "-") return urgent
+    if (change === "M" || change === "T") return fg
+    return dim
+  }
+
+  function changesSummary(result) {
+    if (!result || result.first) return strings.t("changes.first")
+    var parts = [
+      strings.t("changes.added").arg(Commons.I18n.formatNumber(Number(result.added || 0))),
+      strings.t("changes.changed").arg(Commons.I18n.formatNumber(Number(result.changed || 0))),
+      strings.t("changes.removed").arg(Commons.I18n.formatNumber(Number(result.removed || 0)))
+    ]
+    return strings.t("changes.since").arg(formatDate(result.parentTime)).arg(String(result.parent || ""))
+      + "\n" + parts.join("  ·  ")
   }
 
   function restore(id) {
@@ -615,44 +679,185 @@ Ui.Panel {
             Repeater {
               model: root.snapshotItems.slice(0, 6)
 
-              delegate: Item {
+              delegate: Column {
                 id: snapshotRow
                 required property var modelData
+                readonly property string snapshotId: String(modelData.id || "")
+                readonly property bool expanded: root.changesOpen === snapshotId
+                readonly property var result: root.changes[snapshotId] || null
+                readonly property bool ready: result !== null && !result.loading && !result.error
+                readonly property var items: ready && Array.isArray(result.items) ? result.items : []
                 width: contentColumn.width
-                height: Math.max(snapshotText.implicitHeight, restoreButton.implicitHeight)
+                spacing: Style.space(6)
 
-                Column {
-                  id: snapshotText
-                  anchors.left: parent.left
-                  anchors.right: restoreButton.left
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
+                Item {
+                  width: parent.width
+                  height: Math.max(snapshotText.implicitHeight, restoreButton.implicitHeight)
 
-                  Label {
-                    width: parent.width
-                    text: root.formatDate(snapshotRow.modelData.time)
+                  Column {
+                    id: snapshotText
+                    anchors.left: parent.left
+                    anchors.right: snapshotButtons.left
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Label {
+                      width: parent.width
+                      text: root.formatDate(snapshotRow.modelData.time)
+                    }
+
+                    Label {
+                      width: parent.width
+                      color: root.dim
+                      font.pixelSize: Style.font.caption
+                      text: snapshotRow.snapshotId + "  ·  "
+                        + strings.t("snapshots.added").arg(root.formatBytes(snapshotRow.modelData.dataAdded))
+                    }
                   }
 
-                  Label {
-                    width: parent.width
-                    color: root.dim
-                    font.pixelSize: Style.font.caption
-                    text: String(snapshotRow.modelData.id || "") + "  ·  "
-                      + strings.t("snapshots.added").arg(root.formatBytes(snapshotRow.modelData.dataAdded))
+                  Row {
+                    id: snapshotButtons
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(4)
+
+                    Ui.Button {
+                      text: strings.t("action.changes")
+                      tooltipText: strings.t("changes.hint")
+                      foreground: root.fg
+                      accent: root.accent
+                      selected: snapshotRow.expanded
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.toggleChanges(snapshotRow.snapshotId)
+                    }
+
+                    Ui.Button {
+                      id: restoreButton
+                      text: strings.t("action.restore")
+                      tooltipText: strings.t("snapshots.restoreHint")
+                      foreground: root.fg
+                      accent: root.accent
+                      fontSize: Style.font.bodySmall
+                      enabled: !root.restoring
+                      onClicked: root.restore(snapshotRow.snapshotId)
+                    }
                   }
                 }
 
-                Ui.Button {
-                  id: restoreButton
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: strings.t("action.restore")
-                  tooltipText: strings.t("snapshots.restoreHint")
-                  foreground: root.fg
-                  accent: root.accent
-                  fontSize: Style.font.bodySmall
-                  enabled: !root.restoring
-                  onClicked: root.restore(snapshotRow.modelData.id)
+                // What changed since the previous snapshot.
+                Rectangle {
+                  visible: snapshotRow.expanded
+                  width: parent.width
+                  height: changesColumn.implicitHeight + Style.space(14)
+                  radius: Style.cornerRadius
+                  color: root.faint
+
+                  Column {
+                    id: changesColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(7)
+                    spacing: Style.space(3)
+
+                    Hint {
+                      width: parent.width
+                      visible: snapshotRow.result !== null && snapshotRow.result.loading === true
+                      text: strings.t("changes.loading")
+                    }
+
+                    Hint {
+                      width: parent.width
+                      visible: snapshotRow.result !== null && !!snapshotRow.result.error
+                      color: root.urgent
+                      text: snapshotRow.result && snapshotRow.result.error ? String(snapshotRow.result.error) : ""
+                    }
+
+                    Hint {
+                      width: parent.width
+                      visible: snapshotRow.ready
+                      text: snapshotRow.ready ? root.changesSummary(snapshotRow.result) : ""
+                    }
+
+                    Hint {
+                      width: parent.width
+                      visible: snapshotRow.ready && !snapshotRow.result.first && snapshotRow.items.length === 0
+                      text: strings.t("changes.none")
+                    }
+
+                    Repeater {
+                      model: snapshotRow.expanded
+                        ? (root.changesShowAll ? snapshotRow.items : snapshotRow.items.slice(0, root.changesPreview))
+                        : []
+
+                      delegate: Item {
+                        id: changeRow
+                        required property var modelData
+                        width: changesColumn.width
+                        height: changePath.implicitHeight
+
+                        Label {
+                          id: changeMark
+                          width: Style.space(14)
+                          anchors.left: parent.left
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                          color: root.changeColor(changeRow.modelData.change)
+                          text: root.changeGlyph(changeRow.modelData.change)
+                        }
+
+                        Label {
+                          id: changePath
+                          anchors.left: changeMark.right
+                          anchors.right: parent.right
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideMiddle
+                          text: String(changeRow.modelData.path || "")
+                            + (Number(changeRow.modelData.files || 0) > 0
+                              ? "  (" + strings.tn("changes.files", Number(changeRow.modelData.files))
+                                  .arg(Commons.I18n.formatNumber(Number(changeRow.modelData.files))) + ")"
+                              : "")
+                        }
+                      }
+                    }
+
+                    Hint {
+                      width: parent.width
+                      visible: snapshotRow.ready && Number(snapshotRow.result.hidden || 0) > 0
+                        && (root.changesShowAll || snapshotRow.items.length <= root.changesPreview)
+                      text: snapshotRow.ready
+                        ? strings.t("changes.hidden").arg(Commons.I18n.formatNumber(Number(snapshotRow.result.hidden || 0)))
+                        : ""
+                    }
+
+                    Flow {
+                      visible: snapshotRow.ready
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Ui.Button {
+                        visible: snapshotRow.items.length > root.changesPreview
+                        text: root.changesShowAll
+                          ? strings.t("changes.showFewer")
+                          : strings.t("changes.showAll").arg(Commons.I18n.formatNumber(
+                              snapshotRow.items.length + Number(snapshotRow.result ? snapshotRow.result.hidden || 0 : 0)))
+                        foreground: root.fg
+                        accent: root.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.changesShowAll = !root.changesShowAll
+                      }
+
+                      Ui.Button {
+                        text: strings.t("changes.terminal")
+                        tooltipText: strings.t("changes.terminalHint")
+                        foreground: root.fg
+                        accent: root.accent
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.openChangesInTerminal(snapshotRow.snapshotId)
+                      }
+                    }
+                  }
                 }
               }
             }
