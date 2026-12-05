@@ -59,8 +59,8 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
 
 | Where | What |
 |---|---|
-| Bar icon | Left-click opens the panel; middle-click starts a backup. The icon turns into spinning arrows while a backup runs, with a strip showing progress. A red dot means the last backup failed or setup is unfinished. |
-| Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Restore**. |
+| Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
+| Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Changes** and **Restore**. |
 | Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. |
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
@@ -72,6 +72,13 @@ Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc cl
 `~/omabackup-restore/<snapshot>-<time>/`, and you copy back what you need.
 For a single file you can also run
 `restic -r <repo> mount ~/mnt` and browse.
+
+**Changes** shows what a snapshot added, changed and removed compared with the
+snapshot before it. A new or deleted folder is shown as one line with its file
+count. The panel lists up to 500 entries; **Full list…** opens the complete
+`restic diff` in a terminal. The list for each new backup is worked out right
+after it finishes, and every list is cached in `~/.local/state/omabackup/changes/`,
+so opening it again is instant.
 
 ### Rebuilding your git repos on a new machine
 
@@ -107,6 +114,7 @@ Everything the panel does goes through `bin/omabackup`:
 omabackup status | jq        # what the panel shows
 omabackup start              # background backup
 omabackup log 50             # recent log lines
+omabackup changes | jq       # what changed in the latest backup
 ```
 
 ## How it works
