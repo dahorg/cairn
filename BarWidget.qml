@@ -32,13 +32,7 @@ Ui.BarWidget {
   // dynamically so both versions work.
   readonly property bool hiddenByFullscreen: !!(barFacade && barFacade.underFullscreen === true)
 
-  // Material Design glyphs from the Nerd Font Omarchy ships.
-  readonly property string glyphIdle: String.fromCodePoint(0xF006F)    // backup-restore
-  readonly property string glyphRunning: String.fromCodePoint(0xF04E6) // sync
-  readonly property string glyphAlert: String.fromCodePoint(0xF0026)   // alert
-
-  readonly property string currentGlyph: running || restoring ? glyphRunning
-    : (lastFailed || needsSetup ? glyphAlert : glyphIdle)
+  readonly property bool needsAttention: !running && !restoring && (lastFailed || needsSetup)
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -141,7 +135,8 @@ Ui.BarWidget {
     fixedHeight: root.vertical ? Style.bar.iconSlot : -1
     horizontalMargin: 0
     verticalPadding: 0
-    text: root.currentGlyph
+    labelVisible: false
+    hasVisualContent: true
     active: root.lastFailed
     tooltipText: root.tooltip()
 
@@ -149,6 +144,26 @@ Ui.BarWidget {
       if (mouseButton === Qt.LeftButton) root.toggle()
       else if (mouseButton === Qt.MiddleButton && !root.running) root.runHelper(["start"], null, function() { root.refresh() })
     }
+
+    BackupIcon {
+      anchors.centerIn: parent
+      size: Style.bar.iconCanvas
+      busy: root.running || root.restoring
+    }
+  }
+
+  // Attention badge: setup unfinished or the last backup failed.
+  Rectangle {
+    visible: root.needsAttention
+    readonly property real diameter: Math.max(4, Style.space(6))
+    width: diameter
+    height: diameter
+    radius: diameter / 2
+    color: Commons.Color.urgent
+    border.width: Math.max(1, Style.space(1))
+    border.color: Commons.Color.bar.background
+    x: root.width / 2 + Style.space(3)
+    y: root.height / 2 - Style.space(9)
   }
 
   // Running backup indicator: a thin strip that grows with progress, along the

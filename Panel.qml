@@ -417,15 +417,12 @@ Ui.Panel {
             width: parent.width
             height: Math.max(titleColumn.implicitHeight, primaryButton.implicitHeight)
 
-            Text {
+            BackupIcon {
               id: heroGlyph
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: root.hostWidget ? root.hostWidget.currentGlyph : String.fromCodePoint(0xF006F)
-              color: root.running ? root.accent : (root.last && root.last.result === "failed" ? root.urgent : root.fg)
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
+              size: Math.round(Style.font.display * 1.5)
+              busy: root.running || root.restoring
             }
 
             Column {
@@ -461,6 +458,7 @@ Ui.Panel {
               accent: root.accent
               selected: !root.running
               bordered: true
+              opacity: enabled ? 1 : 0.4
               enabled: root.statusLoaded && (root.running || (root.status.configured === true
                 && root.status.resticInstalled === true && root.status.passwordSet === true
                 && root.status.diskMissing !== true))

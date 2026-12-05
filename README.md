@@ -132,6 +132,13 @@ omabackup changes | jq       # what changed in the latest backup
   from the panel reach the helper as separate arguments or JSON on stdin and
   are validated before use. Folder and file names are shown as plain text.
 
+## Updating
+
+```bash
+omarchy plugin update io.github.dahorg.omabackup
+omarchy restart shell   # the bar caches widget code; a restart loads the new version
+```
+
 ## Removal
 
 ```bash
