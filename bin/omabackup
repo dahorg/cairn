@@ -15,6 +15,8 @@
 #   omabackup backup [--manual]  Run a backup now, in the foreground (used by systemd)
 #   omabackup snapshots-refresh  Refresh the cached snapshot list and repository size
 #   omabackup restore <id>       Restore a snapshot into ~/omabackup-restore/<id>-<time>
+#   omabackup changes [id]       What changed in a snapshot since the one before it (JSON)
+#   omabackup changes-text [id]  The same as a full text list in a pager (used by the panel)
 #   omabackup repos-scan         List git repos in the backed-up folders (JSON)
 #   omabackup repos-restore [snapshot] [--dry-run]
 #                                Clone repos from a backup's repo list that are
@@ -38,6 +40,8 @@ readonly LAST="$STATE_DIR/last.json"
 readonly PROGRESS="$STATE_DIR/progress.json"
 readonly SNAPSHOTS="$STATE_DIR/snapshots.json"
 readonly REPOS="$STATE_DIR/repos.json"
+readonly CHANGES_DIR="$STATE_DIR/changes"
+readonly CHANGES_MAX=500
 readonly UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 readonly RUNTIME_DIR="${XDG_RUNTIME_DIR:-$STATE_DIR}"
 readonly LOCK="$RUNTIME_DIR/omabackup.lock"
@@ -349,6 +353,14 @@ cmd_backup() {
 
   forget_old
   cmd_snapshots_refresh >/dev/null || true
+
+  # Work out what changed now, so the panel can show it without waiting.
+  local new_id
+  new_id=$(jq -r '.snapshotId // ""' "$LAST" 2>/dev/null)
+  if [[ $new_id =~ ^[0-9a-f]{8}$ ]]; then
+    log "listing changes in snapshot $new_id"
+    (cmd_changes "$new_id") >/dev/null || log "could not list the changes in snapshot $new_id"
+  fi
 }
 
 # Directories never worth descending into when looking for repositories.
@@ -539,7 +551,128 @@ cmd_snapshots_refresh() {
       }))
     }' | atomic_write "$SNAPSHOTS"
   cat "$SNAPSHOTS"
-  [[ -z $error ]]
+  [[ -z $error ]] || return 1
+  prune_changes_cache "$raw"
+}
+
+# ----------------------------------------------------------------- changes --
+
+# Sets TARGET_ID/TARGET_SHORT/TARGET_TIME for snapshot $1 ("latest" or an id
+# prefix) and PARENT_ID/PARENT_SHORT/PARENT_TIME for the newest older snapshot
+# from the same host (empty when $1 is the first). Needs RESTIC set.
+resolve_snapshot_pair() {
+  local want=$1 raw line
+  raw=$("${RESTIC[@]}" snapshots --json --tag omabackup 2>/dev/null) || die "could not read the snapshot list"
+  line=$(printf '%s' "$raw" | jq -r --arg want "$want" '
+    sort_by(.time) as $s
+    | (if $want == "latest" then ($s | length) - 1
+       else ($s | map(.id | startswith($want)) | index(true)) end) as $i
+    | if $i == null or $i < 0 then empty else
+        $s[$i] as $t
+        | ([$s[:$i][] | select(.hostname == $t.hostname)] | last) as $p
+        | [$t.id, $t.short_id, $t.time, ($p.id // ""), ($p.short_id // ""), ($p.time // "")] | join("\t")
+      end')
+  [[ -n $line ]] || die "snapshot not found: $want"
+  IFS=$'\t' read -r TARGET_ID TARGET_SHORT TARGET_TIME PARENT_ID PARENT_SHORT PARENT_TIME <<<"$line"
+}
+
+valid_snapshot_arg() { [[ $1 == latest || $1 =~ ^[0-9a-f]{8,64}$ ]]; }
+
+# Summarise `restic diff --json` (stdin) for the panel: drop directories whose
+# metadata alone changed, fold a new or removed folder's contents into one
+# entry with a file count, shorten $HOME to ~, and keep at most CHANGES_MAX
+# entries (the rest are counted in "hidden").
+summarize_diff() {
+  jq -nRc --arg home "$HOME" --argjson max "$CHANGES_MAX" '
+    def short: if . == $home then "~" elif startswith($home + "/") then "~" + .[($home | length):] else . end;
+    reduce (inputs | fromjson? | objects) as $m (
+      {items: [], hidden: 0, open: null, stats: null, error: null};
+      if $m.message_type == "statistics" then .stats = $m
+      elif $m.message_type == "exit_error" then .error = $m.message
+      elif $m.message_type != "change" then .
+      else
+        ($m.path | endswith("/")) as $dir
+        | ($dir and ($m.modifier == "+" or $m.modifier == "-")) as $folds
+        | .open as $open
+        | if $open != null and ($m.path | startswith($open.path)) then
+            if $dir or $open.idx == null then . else .items[$open.idx].files += 1 end
+          elif $dir and ($folds | not) and $m.modifier != "T" then .open = null
+          elif (.items | length) >= $max then
+            .hidden += 1 | .open = (if $folds then {path: $m.path, idx: null} else null end)
+          else
+            .items += [{path: ($m.path | short), change: $m.modifier, dir: $dir, files: 0}]
+            | .open = (if $folds then {path: $m.path, idx: ((.items | length) - 1)} else null end)
+          end
+      end)
+    | {
+        error,
+        added: (.stats.added.files // 0), removed: (.stats.removed.files // 0),
+        changed: (.stats.changed_files // 0),
+        bytesAdded: (.stats.added.bytes // 0), bytesRemoved: (.stats.removed.bytes // 0),
+        hidden, items
+      }'
+}
+
+cmd_changes() {
+  local want=${1:-latest}
+  valid_snapshot_arg "$want" || die "invalid snapshot id: $want"
+  ensure_config
+  have_restic || die "restic is not installed"
+  local RESTIC TARGET_ID TARGET_SHORT TARGET_TIME PARENT_ID PARENT_SHORT PARENT_TIME
+  restic_args
+  resolve_snapshot_pair "$want"
+
+  local cache="$CHANGES_DIR/$TARGET_SHORT-${PARENT_SHORT:-first}.json"
+  if [[ -s $cache ]]; then cat "$cache"; return 0; fi
+
+  local body
+  if [[ -z $PARENT_ID ]]; then
+    body='{"error":null,"added":0,"removed":0,"changed":0,"bytesAdded":0,"bytesRemoved":0,"hidden":0,"items":[]}'
+  else
+    body=$("${RESTIC[@]}" diff --json "$PARENT_ID" "$TARGET_ID" | summarize_diff)
+    local code=$?
+    local error
+    error=$(printf '%s' "$body" | jq -r '.error // ""' 2>/dev/null)
+    if ((code != 0)) || [[ -n $error ]]; then
+      die "could not compare snapshots: ${error:-restic diff failed}"
+    fi
+  fi
+
+  mkdir -p -- "$CHANGES_DIR"
+  printf '%s' "$body" | jq -c --arg id "$TARGET_SHORT" --arg time "$TARGET_TIME" \
+    --arg parent "$PARENT_SHORT" --arg parentTime "$PARENT_TIME" --argjson now "$(now)" '
+    {snapshot: $id, time: $time, parent: $parent, parentTime: $parentTime,
+     first: ($parent == ""), computedAt: $now} + del(.error)' | atomic_write "$cache"
+  cat "$cache"
+}
+
+# Full, unabridged list in a pager, for changes too long for the panel.
+cmd_changes_text() {
+  local want=${1:-latest}
+  valid_snapshot_arg "$want" || die "invalid snapshot id: $want"
+  ensure_config
+  local RESTIC TARGET_ID TARGET_SHORT TARGET_TIME PARENT_ID PARENT_SHORT PARENT_TIME
+  restic_args
+  resolve_snapshot_pair "$want"
+  if [[ -z $PARENT_ID ]]; then
+    { echo "Snapshot $TARGET_SHORT is the first one, so everything in it is new:"; echo
+      "${RESTIC[@]}" ls "$TARGET_ID"; } 2>&1 | less
+  else
+    "${RESTIC[@]}" diff "$PARENT_ID" "$TARGET_ID" 2>&1 | less
+  fi
+}
+
+# Drop cached change lists for snapshots that no longer exist ($1: the
+# `restic snapshots --json` output). Removes single files only.
+prune_changes_cache() {
+  [[ -d $CHANGES_DIR ]] || return 0
+  local keep file name
+  keep=$(printf '%s' "$1" | jq -r '.[].short_id' 2>/dev/null) || return 0
+  for file in "$CHANGES_DIR"/*.json; do
+    [[ -e $file ]] || continue
+    name=${file##*/}
+    grep -qxF -- "${name%%-*}" <<<"$keep" || rm -f -- "$file"
+  done
 }
 
 cmd_restore() {
@@ -691,7 +824,7 @@ cmd_status() {
     }'
 }
 
-usage() { sed -n '3,29p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,31p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local command=${1:-help}
@@ -708,6 +841,11 @@ main() {
     snapshots-refresh) cmd_snapshots_refresh ;;
     restore) cmd_restore "$@" ;;
     restore-run) cmd_restore_run "$@" ;;
+    changes) cmd_changes "$@" ;;
+    changes-text) cmd_changes_text "$@" ;;
+    changes-terminal)
+      valid_snapshot_arg "${1:-latest}" || die "invalid snapshot id"
+      exec xdg-terminal-exec --app-id=omabackup.changes -- "$SELF" changes-text "${1:-latest}" ;;
     repos-scan) cmd_repos_scan ;;
     repos-restore) cmd_repos_restore "$@" ;;
     repos-restore-terminal) exec xdg-terminal-exec --app-id=omabackup.repos -- "$SELF" repos-restore --pause "$@" ;;
