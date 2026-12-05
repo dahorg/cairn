@@ -173,6 +173,15 @@ on_ac_power() {
   ((found_mains == 0)) # desktops without a Mains supply count as plugged in
 }
 
+# A local repository (an absolute path) whose parent folder is missing means
+# the disk it lives on is not mounted. Remote URLs are never "disconnected".
+repo_disk_missing() {
+  local repo
+  repo=$(cfg '.repository')
+  [[ $repo == /* ]] || return 1
+  [[ ! -d $(dirname -- "$repo") ]]
+}
+
 unit_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 
 write_last() { # write_last <result> <exit> <message> [summary-json] [started] [manual]
@@ -222,11 +231,16 @@ cmd_password_set() {
 cmd_init() {
   ensure_config
   have_restic || die "restic is not installed"
-  local RESTIC
+  local RESTIC repo
   restic_args
+  repo=$(cfg '.repository')
+  if repo_disk_missing; then die "$(dirname -- "$repo") does not exist; is the backup disk connected?"; fi
   if "${RESTIC[@]}" cat config >/dev/null 2>&1; then
     echo "repository already initialised"
     return 0
+  fi
+  if [[ $repo == /* ]]; then
+    mkdir -p -- "$repo" || die "could not create $repo"
   fi
   "${RESTIC[@]}" init
 }
@@ -266,6 +280,16 @@ cmd_backup() {
     write_last failed 127 "restic is not installed" null "$started" "$manual"
     notify critical "Backup failed" "restic is not installed"
     exit 1
+  fi
+  if repo_disk_missing; then
+    if [[ $manual == true ]]; then
+      write_last failed 1 "Backup disk not connected ($(dirname -- "$(cfg '.repository')"))" null "$started" "$manual"
+      notify critical "Backup failed" "The backup disk is not connected"
+      exit 1
+    fi
+    write_last skipped 0 "Skipped: backup disk not connected" null "$started" "$manual"
+    log "skipped: $(dirname -- "$(cfg '.repository')") is not mounted"
+    exit 0
   fi
   if [[ $manual == false && $(cfg '.options.skipOnBattery') == true ]] && ! on_ac_power; then
     write_last skipped 0 "Skipped: running on battery" null "$started" "$manual"
@@ -800,11 +824,13 @@ cmd_status() {
   fi
   have_restic && restic_version=$(restic version 2>/dev/null | awk '{print $2; exit}')
   source=$(password_source)
+  local disk_missing=false
+  repo_disk_missing && disk_missing=true
 
   jq -n \
     --arg version "$VERSION" --arg restic "$restic_version" --arg passwordSource "$source" \
     --argjson running "$running" --argjson restoring "$restoring" \
-    --argjson timer "$timer" --argjson next "${next:-0}" \
+    --argjson timer "$timer" --argjson next "${next:-0}" --argjson diskMissing "$disk_missing" \
     --argjson zenity "$(command -v zenity >/dev/null 2>&1 && echo true || echo false)" \
     --slurpfile config "$CONFIG" \
     --slurpfile last <(cat "$LAST" 2>/dev/null || echo null) \
@@ -817,7 +843,7 @@ cmd_status() {
       passwordSet: ($passwordSource != ""), passwordSource: $passwordSource,
       folderPicker: $zenity,
       configured: (($config[0].repository | length) > 0 and ($config[0].paths | length) > 0),
-      running: $running, restoring: $restoring,
+      running: $running, restoring: $restoring, diskMissing: $diskMissing,
       scheduleActive: $timer, nextRun: $next,
       progress: $progress[0], last: $last[0], snapshots: $snapshots[0], repos: $repos[0],
       config: $config[0]

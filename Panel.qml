@@ -462,9 +462,17 @@ Ui.Panel {
               selected: !root.running
               bordered: true
               enabled: root.statusLoaded && (root.running || (root.status.configured === true
-                && root.status.resticInstalled === true && root.status.passwordSet === true))
+                && root.status.resticInstalled === true && root.status.passwordSet === true
+                && root.status.diskMissing !== true))
               onClicked: root.running ? root.stopBackup() : root.startBackup()
             }
+          }
+
+          Hint {
+            visible: root.status.diskMissing === true && !root.running
+            width: parent.width
+            color: root.urgent
+            text: strings.t("overview.diskMissing").arg(String(root.cfg.repository || ""))
           }
 
           // ---- progress ------------------------------------------------
