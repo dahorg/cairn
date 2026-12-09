@@ -30,7 +30,23 @@ Ui.Panel {
   readonly property bool restoring: status.restoring === true
   readonly property var last: status.last || null
   readonly property var progress: status.progress || ({})
-  readonly property var snapshots: status.snapshots || ({})
+  // Repositories as last saved, with their status; the editable list is cfg.repositories.
+  readonly property var repositories: Array.isArray(status.repositories) ? status.repositories : []
+  readonly property var cfgRepositories: Array.isArray(cfg.repositories) ? cfg.repositories : []
+  // The repository whose snapshots the overview shows.
+  property string viewRepo: ""
+  readonly property var viewRepoInfo: {
+    var list = repositories
+    for (var i = 0; i < list.length; i++) if (String(list[i].id) === viewRepo) return list[i]
+    for (var j = 0; j < list.length; j++) if (list[j].enabled === true) return list[j]
+    return list.length > 0 ? list[0] : null
+  }
+  readonly property string viewRepoId: viewRepoInfo ? String(viewRepoInfo.id) : ""
+  readonly property var snapshots: viewRepoInfo && viewRepoInfo.snapshots ? viewRepoInfo.snapshots : ({})
+  readonly property var missingRepositories: repositories.filter(function(r) { return r.enabled === true && r.diskMissing === true })
+  // Repository card expanded in the Repository tab.
+  property string repoOpen: ""
+  property bool repoFieldFocus: false
   readonly property var snapshotItems: Array.isArray(snapshots.items) ? snapshots.items : []
   readonly property var repos: status.repos || ({})
   readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
@@ -70,7 +86,7 @@ Ui.Panel {
   readonly property color urgent: Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property bool editing: pathInput.activeFocus || excludeInput.activeFocus || timeInput.activeFocus
-    || repoInput.activeFocus || passwordInput.activeFocus
+    || newRepoInput.activeFocus || repoFieldFocus
   readonly property var tabs: ["overview", "folders", "schedule", "repository"]
   // Rebuildable dependency and build folders. Deliberately narrow: no bare
   // "bin", "build", "dist" or "vendor", which often hold real source.
@@ -185,11 +201,13 @@ Ui.Panel {
     })
   }
 
-  function refreshSnapshots() {
+  // One repository by id, or every repository without one.
+  function refreshSnapshots(repoId) {
     if (busy) return
     busy = true
     showMessage(strings.t("msg.loadingSnapshots"), false)
-    helper(["snapshots-refresh"], null, function(ok, out, err) {
+    var args = repoId ? ["--repo", String(repoId), "snapshots-refresh"] : ["snapshots-refresh"]
+    helper(args, null, function(ok, out, err) {
       root.busy = false
       root.showMessage(ok ? "" : (err || strings.t("msg.snapshotsFailed")), !ok)
       root.refresh()
@@ -202,15 +220,18 @@ Ui.Panel {
     changes = next
   }
 
+  // Snapshot ids are per repository, so change lists are kept per repository too.
+  function changesKey(id) { return viewRepoId + ":" + String(id) }
+
   function toggleChanges(id) {
-    var key = String(id)
+    var key = changesKey(id)
     changesShowAll = false
     if (changesOpen === key) { changesOpen = ""; return }
     changesOpen = key
     var current = changes[key]
     if (current && !current.error) return
     setChanges(key, { loading: true })
-    helper(["changes", key], null, function(ok, out, err) {
+    helper(["--repo", viewRepoId, "changes", String(id)], null, function(ok, out, err) {
       var result = null
       if (ok) {
         try { result = JSON.parse(String(out)) } catch (error) { result = null }
@@ -224,7 +245,7 @@ Ui.Panel {
   }
 
   function openChangesInTerminal(id) {
-    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "changes-terminal", String(id)])
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "changes-terminal", String(id)])
   }
 
   function changeGlyph(change) {
@@ -252,33 +273,115 @@ Ui.Panel {
   }
 
   function restore(id) {
-    helper(["restore", String(id)], null, function(ok, out, err) {
+    helper(["--repo", viewRepoId, "restore", String(id)], null, function(ok, out, err) {
       if (ok) root.showMessage(strings.t("msg.restoring").arg(String(out).trim()), false)
       else root.showMessage(err || strings.t("msg.restoreFailed"), true)
       root.refresh()
     })
   }
 
-  function initRepository() {
-    if (dirty) { showMessage(strings.t("msg.saveFirst"), true); return }
+  function repoInfo(id) {
+    for (var i = 0; i < repositories.length; i++) if (String(repositories[i].id) === String(id)) return repositories[i]
+    return null
+  }
+
+  function initRepository(id) {
+    if (busy) return
     busy = true
     showMessage(strings.t("msg.initialising"), false)
-    helper(["init"], null, function(ok, out, err) {
+    helper(["--repo", String(id), "init"], null, function(ok, out, err) {
       root.busy = false
       root.showMessage(ok ? strings.t("msg.initialised") : (err || out), !ok)
-      if (ok) root.refreshSnapshots()
+      if (ok) root.refreshSnapshots(id)
     })
   }
 
-  function savePassword() {
-    var value = passwordInput.text
+  function savePassword(id, field) {
+    var value = field.text
     if (value === "") return
-    passwordInput.text = ""
-    helper(["password-set"], value + "\n", function(ok, out, err) {
+    field.text = ""
+    helper(["--repo", String(id), "password-set"], value + "\n", function(ok, out, err) {
       var where = String(out).trim() === "keyring" ? strings.t("repo.passwordKeyring") : strings.t("repo.passwordFile")
       root.showMessage(ok ? strings.t("msg.passwordSaved").arg(where) : (err || strings.t("msg.passwordFailed")), !ok)
       root.refresh()
     })
+  }
+
+  function newRepoId() {
+    var taken = cfgRepositories.map(function(r) { return String(r.id) })
+    var id = ""
+    do { id = Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, "0") } while (taken.indexOf(id) >= 0)
+    return id
+  }
+
+  function addRepository(value) {
+    var url = String(value || "").trim()
+    if (url === "") return false
+    if (cfgRepositories.some(function(r) { return String(r.url) === url })) { showMessage(strings.t("msg.repoExists"), true); return false }
+    if (cfgRepositories.length >= 10) { showMessage(strings.t("msg.repoLimit"), true); return false }
+    var id = newRepoId()
+    edit(function(next) { next.repositories = (next.repositories || []).concat([{ id: id, url: url, enabled: true }]) })
+    repoOpen = id
+    return true
+  }
+
+  function removeRepository(id) {
+    edit(function(next) { next.repositories = next.repositories.filter(function(r) { return String(r.id) !== String(id) }) })
+    if (repoOpen === String(id)) repoOpen = ""
+  }
+
+  function setRepository(id, key, value) {
+    edit(function(next) {
+      next.repositories.forEach(function(r) { if (String(r.id) === String(id)) r[key] = value })
+    })
+  }
+
+  // A short name for a repository location: the last two folders of a
+  // path, or the host and last folder of a restic URL.
+  function repoLabel(url) {
+    var u = String(url || "")
+    if (u.charAt(0) === "/") return u.split("/").filter(Boolean).slice(-2).join("/") || u
+    var rest = u.replace(/^(rest|sftp|s3|b2|azure|gs|swift|rclone):/, "").replace(/^[a-z]+:\/\//i, "").replace(/^[^@\/]*@/, "")
+    var host = rest.split(/[\/:]/)[0]
+    var tail = rest.substring(host.length).split(/[\/:]/).filter(Boolean).pop() || ""
+    return tail !== "" ? host + "/" + tail : host
+  }
+
+  function shortLabel(url) {
+    var label = repoLabel(url)
+    return label.length > 22 ? "\u2026" + label.substring(label.length - 21) : label
+  }
+
+  // "Disk connected · Initialised · No password"
+  function repoStateLine(entry, info, saved) {
+    if (!saved) return strings.t("repo.unsaved")
+    var parts = []
+    if (entry.enabled !== true) parts.push(strings.t("repo.off"))
+    if (info.local === true) parts.push(info.diskMissing === true ? strings.t("repo.diskMissing") : strings.t("repo.diskConnected"))
+    parts.push(info.initialised === true ? strings.t("repo.initialised")
+      : info.initialised === false ? strings.t("repo.notInitialised") : strings.t("repo.notChecked"))
+    if (info.passwordSet !== true) parts.push(strings.t("repo.noPassword"))
+    return parts.join("  \u00b7  ")
+  }
+
+  function repoNeedsAttention(entry, info, saved) {
+    return saved && (info.passwordSet !== true || info.initialised === false
+      || (entry.enabled === true && info.diskMissing === true)
+      || (entry.enabled === true && info.last && info.last.result === "failed"))
+  }
+
+  // "12 snapshots · 4.2 GB  ·  Last backup 3 hours ago"
+  function repoActivityLine(info, saved) {
+    if (!saved) return ""
+    var parts = []
+    var snaps = info.snapshots
+    if (snaps && String(snaps.error || "") !== "") parts.push(strings.t("repo.readError").arg(String(snaps.error)))
+    else if (snaps && snaps.count !== undefined)
+      parts.push(strings.tn("repo.snapshots", Number(snaps.count)).arg(Commons.I18n.formatNumber(Number(snaps.count)))
+        + (Number(snaps.repoSize || 0) > 0 ? "  \u00b7  " + formatBytes(snaps.repoSize) : ""))
+    var last = info.last
+    if (last && last.result) parts.push(strings.t("repo.last." + last.result).arg(relative(last.finishedAt)))
+    return parts.join("  \u00b7  ")
   }
 
   function addPath(value) {
@@ -369,7 +472,7 @@ Ui.Panel {
   // Interactive: lists what would be cloned and asks before cloning, in a
   // terminal so SSH passphrases and host-key prompts work.
   function cloneMissingRepos() {
-    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "repos-restore-terminal"])
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "repos-restore-terminal"])
   }
 
   function repoBadges(repo) {
@@ -435,7 +538,14 @@ Ui.Panel {
 
   Connections {
     target: root.hostWidget
-    function onStatusChanged() { if (!root.dirty) root.resetDraft() }
+    // Status is polled every few seconds; only replace the draft when the
+    // stored config really changed, or the fresh object re-runs every field's
+    // `text:` binding and wipes whatever is being typed.
+    function onStatusChanged() {
+      if (root.dirty) return
+      if (JSON.stringify(root.status.config || null) === JSON.stringify(root.draft)) return
+      root.resetDraft()
+    }
   }
 
   // ---------------------------------------------------------------- view --
@@ -528,11 +638,20 @@ Ui.Panel {
             }
           }
 
+          // Every enabled repository's disk is unplugged: nothing can run.
           Hint {
             visible: root.status.diskMissing === true && !root.running
             width: parent.width
             color: root.urgent
-            text: strings.t("overview.diskMissing").arg(String(root.cfg.repository || ""))
+            text: strings.t("overview.diskMissing").arg(root.missingRepositories.map(function(r) { return String(r.url) }).join(", "))
+          }
+
+          // Only some are: backups still run, without them.
+          Hint {
+            visible: root.status.diskMissing !== true && root.missingRepositories.length > 0 && !root.running
+            width: parent.width
+            color: root.accent
+            text: strings.t("overview.someDisksMissing").arg(root.missingRepositories.map(function(r) { return root.repoLabel(r.url) }).join(", "))
           }
 
           // ---- progress ------------------------------------------------
@@ -554,6 +673,18 @@ Ui.Panel {
                 color: root.accent
                 Behavior on width { NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic } }
               }
+            }
+
+            Label {
+              width: parent.width
+              visible: Number(root.progress.repoCount || 0) > 1
+              color: root.dim
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideMiddle
+              text: strings.t("progress.repo")
+                .arg(root.repoLabel(root.progress.repoUrl))
+                .arg(Commons.I18n.formatNumber(Number(root.progress.repoIndex || 0)))
+                .arg(Commons.I18n.formatNumber(Number(root.progress.repoCount || 0)))
             }
 
             Label {
@@ -618,7 +749,7 @@ Ui.Panel {
                 model: [
                   { done: root.status.resticInstalled === true, text: strings.t("setup.restic"),
                     action: strings.t("setup.install"), run: function() { root.installRestic() } },
-                  { done: String(root.cfg.repository || "") !== "", text: strings.t("setup.repository"),
+                  { done: root.cfgRepositories.some(function(r) { return r.enabled === true }), text: strings.t("setup.repository"),
                     action: strings.t("setup.open"), run: function() { root.tab = "repository" } },
                   { done: root.status.passwordSet === true, text: strings.t("setup.password"),
                     action: strings.t("setup.open"), run: function() { root.tab = "repository" } },
@@ -706,6 +837,20 @@ Ui.Panel {
               text: root.last ? String(root.last.message || "") : ""
             }
 
+            // Which repository's snapshots and size the tiles above and the list below show.
+            Ui.ButtonGroup {
+              visible: root.repositories.length > 1
+              width: parent.width
+              value: root.viewRepoId
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              focusable: false
+              options: root.repositories.map(function(r) { return { value: String(r.id), label: root.shortLabel(r.url) } })
+              onChanged: function(value) { root.viewRepo = value; root.changesOpen = "" }
+            }
+
             // Snapshots
             Item {
               width: parent.width
@@ -726,8 +871,8 @@ Ui.Panel {
                 tooltipText: strings.t("snapshots.refresh")
                 foreground: root.fg
                 fontFamily: root.fontFamily
-                enabled: !root.busy && root.status.resticInstalled === true && root.status.configured === true
-                onClicked: root.refreshSnapshots()
+                enabled: !root.busy && root.status.resticInstalled === true && root.viewRepoId !== ""
+                onClicked: root.refreshSnapshots(root.viewRepoId)
               }
             }
 
@@ -751,8 +896,9 @@ Ui.Panel {
                 id: snapshotRow
                 required property var modelData
                 readonly property string snapshotId: String(modelData.id || "")
-                readonly property bool expanded: root.changesOpen === snapshotId
-                readonly property var result: root.changes[snapshotId] || null
+                readonly property string changesKey: root.changesKey(snapshotId)
+                readonly property bool expanded: root.changesOpen === changesKey
+                readonly property var result: root.changes[changesKey] || null
                 readonly property bool ready: result !== null && !result.loading && !result.error
                 readonly property var items: ready && Array.isArray(result.items) ? result.items : []
                 width: contentColumn.width
@@ -1337,7 +1483,7 @@ Ui.Panel {
                 accent: root.accent
                 bordered: true
                 fontSize: Style.font.bodySmall
-                enabled: root.status.resticInstalled === true && root.status.passwordSet === true
+                enabled: root.status.resticInstalled === true && root.viewRepoInfo !== null && root.viewRepoInfo.passwordSet === true
                 onClicked: root.cloneMissingRepos()
               }
             }
@@ -1487,83 +1633,234 @@ Ui.Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            Header { text: strings.t("repo.location") }
+            Header { text: strings.t("repo.title") }
+            Hint { width: parent.width; text: strings.t("repo.listHint") }
 
-            Ui.TextField {
-              id: repoInput
+            Hint {
               width: parent.width
-              text: String(root.cfg.repository || "")
-              placeholderText: strings.t("repo.placeholder")
-              foreground: root.fg
-              accent: root.accent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              onEditingFinished: {
-                var value = text.trim()
-                if (value !== String(root.cfg.repository || ""))
-                  root.edit(function(next) { next.repository = value })
-              }
-              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+              visible: root.cfgRepositories.length === 0
+              text: strings.t("repo.empty")
             }
 
-            Hint { width: parent.width; text: strings.t("repo.hint") }
+            Repeater {
+              model: root.cfgRepositories
 
-            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+              delegate: Rectangle {
+                id: repoCard
+                required property var modelData
+                readonly property string repoId: String(modelData.id)
+                readonly property var info: root.repoInfo(repoId)
+                // Saved, with the same location as in the editor: only then
+                // can the helper act on it.
+                readonly property bool saved: info !== null && String(info.url) === String(modelData.url)
+                readonly property bool expanded: root.repoOpen === repoId
+                width: contentColumn.width
+                height: repoCardColumn.implicitHeight + Style.space(14)
+                radius: Style.cornerRadius
+                color: root.faint
 
-            Header { text: strings.t("repo.password") }
+                Column {
+                  id: repoCardColumn
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: Style.space(7)
+                  spacing: Style.space(4)
+
+                  Item {
+                    width: parent.width
+                    height: Math.max(repoSwitch.implicitHeight, repoTitle.implicitHeight, repoRemove.size)
+
+                    Ui.ToggleSwitch {
+                      id: repoSwitch
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: repoCard.modelData.enabled === true
+                      foreground: root.fg
+                      accent: root.accent
+                      onToggled: root.setRepository(repoCard.repoId, "enabled", !repoCard.modelData.enabled)
+                    }
+
+                    Label {
+                      id: repoTitle
+                      anchors.left: repoSwitch.right
+                      anchors.leftMargin: Style.space(8)
+                      anchors.right: repoExpand.left
+                      anchors.rightMargin: Style.space(6)
+                      anchors.verticalCenter: parent.verticalCenter
+                      elide: Text.ElideMiddle
+                      color: repoCard.modelData.enabled === true ? root.fg : root.dim
+                      text: String(repoCard.modelData.url)
+                    }
+
+                    Ui.PanelActionButton {
+                      id: repoExpand
+                      anchors.right: repoRemove.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      iconText: String.fromCodePoint(repoCard.expanded ? 0xF0143 : 0xF0140) // chevron up / down
+                      tooltipText: strings.t("repo.details")
+                      foreground: root.fg
+                      fontFamily: root.fontFamily
+                      onClicked: root.repoOpen = repoCard.expanded ? "" : repoCard.repoId
+                    }
+
+                    Ui.PanelActionButton {
+                      id: repoRemove
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      iconText: String.fromCodePoint(0xF0156) // close
+                      tooltipText: strings.t("repo.remove")
+                      foreground: root.fg
+                      fontFamily: root.fontFamily
+                      onClicked: root.removeRepository(repoCard.repoId)
+                    }
+                  }
+
+                  Hint {
+                    width: parent.width
+                    color: root.repoNeedsAttention(repoCard.modelData, repoCard.info, repoCard.saved) ? root.urgent : root.dim
+                    text: root.repoStateLine(repoCard.modelData, repoCard.info, repoCard.saved)
+                  }
+
+                  Hint {
+                    width: parent.width
+                    visible: text !== ""
+                    text: root.repoActivityLine(repoCard.info, repoCard.saved)
+                  }
+
+                  // Location, password and actions.
+                  Column {
+                    visible: repoCard.expanded
+                    width: parent.width
+                    spacing: Style.space(6)
+                    topPadding: Style.space(4)
+
+                    Ui.TextField {
+                      width: parent.width
+                      text: String(repoCard.modelData.url)
+                      placeholderText: strings.t("repo.placeholder")
+                      foreground: root.fg
+                      accent: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      onActiveFocusChanged: root.repoFieldFocus = activeFocus
+                      onEditingFinished: {
+                        var value = text.trim()
+                        if (value !== "" && value !== String(repoCard.modelData.url))
+                          root.setRepository(repoCard.repoId, "url", value)
+                      }
+                      Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+                    }
+
+                    Row {
+                      visible: repoCard.saved
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Ui.TextField {
+                        id: repoPassword
+                        width: parent.width - repoPasswordButton.width - parent.spacing
+                        password: true
+                        placeholderText: repoCard.saved && repoCard.info.passwordSet === true
+                          ? strings.t("repo.passwordReplace") : strings.t("repo.passwordNew")
+                        foreground: root.fg
+                        accent: root.accent
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        onActiveFocusChanged: root.repoFieldFocus = activeFocus
+                        onAccepted: root.savePassword(repoCard.repoId, repoPassword)
+                        Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
+                      }
+
+                      Ui.Button {
+                        id: repoPasswordButton
+                        text: strings.t("action.savePassword")
+                        foreground: root.fg
+                        accent: root.accent
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        enabled: repoPassword.text !== ""
+                        onClicked: root.savePassword(repoCard.repoId, repoPassword)
+                      }
+                    }
+
+                    Hint {
+                      width: parent.width
+                      text: !repoCard.saved ? strings.t("repo.saveToContinue")
+                        : repoCard.info.passwordSet === true
+                          ? strings.t("repo.passwordStored").arg(repoCard.info.passwordSource === "keyring"
+                            ? strings.t("repo.passwordKeyring") : strings.t("repo.passwordFile"))
+                          : strings.t("repo.passwordMissing")
+                    }
+
+                    Flow {
+                      visible: repoCard.saved
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Ui.Button {
+                        visible: repoCard.saved && repoCard.info.initialised !== true
+                        text: strings.t("action.init")
+                        tooltipText: strings.t("repo.initHint")
+                        foreground: root.fg
+                        accent: root.accent
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        enabled: !root.busy && root.status.resticInstalled === true && repoCard.saved
+                          && repoCard.info.passwordSet === true && repoCard.info.diskMissing !== true
+                        onClicked: root.initRepository(repoCard.repoId)
+                      }
+
+                      Ui.Button {
+                        text: strings.t("repo.check")
+                        tooltipText: strings.t("repo.checkHint")
+                        foreground: root.fg
+                        accent: root.accent
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        enabled: !root.busy && root.status.resticInstalled === true && repoCard.saved
+                          && repoCard.info.passwordSet === true
+                        onClicked: root.refreshSnapshots(repoCard.repoId)
+                      }
+                    }
+                  }
+                }
+              }
+            }
 
             Row {
               width: parent.width
               spacing: Style.space(6)
 
               Ui.TextField {
-                id: passwordInput
-                width: parent.width - savePasswordButton.width - parent.spacing
-                password: true
-                placeholderText: root.status.passwordSet === true ? strings.t("repo.passwordReplace") : strings.t("repo.passwordNew")
+                id: newRepoInput
+                width: parent.width - addRepoButton.width - parent.spacing
+                placeholderText: strings.t("repo.placeholder")
                 foreground: root.fg
                 accent: root.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
-                onAccepted: root.savePassword()
-                Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
+                onAccepted: if (root.addRepository(text)) text = ""
+                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
               }
 
               Ui.Button {
-                id: savePasswordButton
-                text: strings.t("action.savePassword")
+                id: addRepoButton
+                text: strings.t("action.add")
                 foreground: root.fg
                 accent: root.accent
                 bordered: true
-                enabled: passwordInput.text !== ""
-                onClicked: root.savePassword()
+                onClicked: if (root.addRepository(newRepoInput.text)) newRepoInput.text = ""
               }
             }
 
-            Hint {
-              width: parent.width
-              text: root.status.passwordSet === true
-                ? strings.t("repo.passwordStored").arg(root.status.passwordSource === "keyring"
-                  ? strings.t("repo.passwordKeyring") : strings.t("repo.passwordFile"))
-                : strings.t("repo.passwordMissing")
-            }
+            Hint { width: parent.width; text: strings.t("repo.hint") }
 
             Ui.PanelSeparator { width: parent.width; foreground: root.fg }
 
             Flow {
               width: parent.width
               spacing: Style.space(6)
-
-              Ui.Button {
-                text: strings.t("action.init")
-                tooltipText: strings.t("repo.initHint")
-                foreground: root.fg
-                accent: root.accent
-                bordered: true
-                enabled: !root.busy && root.status.resticInstalled === true && root.status.passwordSet === true
-                  && String(root.status.config ? root.status.config.repository : "") !== ""
-                onClicked: root.initRepository()
-              }
 
               Ui.Button {
                 text: strings.t("action.openLog")

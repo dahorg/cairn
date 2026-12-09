@@ -56,16 +56,22 @@ The icon lands in the right section of the bar. Move it with
 Click the icon. The **Overview** tab shows a checklist until everything is in place:
 
 1. **Install restic.** The button opens a terminal running `omarchy pkg add restic`.
-2. **Repository** tab: enter where backups go. This can be a folder on an
-   external disk (`/run/media/$USER/Backup/restic`) or a restic URL such as
-   `sftp:user@host:/backups` (uses your SSH keys) or `rest:https://host/repo`.
-   Click **Save**.
-3. Enter a **repository password** and click **Save password**. It is stored in
-   your keyring (`secret-tool`). If no keyring is available, it goes in
-   `~/.config/omabackup/repo-password` with mode 600. **If you lose this
-   password, the backups cannot be read.**
+2. **Repository** tab: type where backups go and click **Add**. This can be a
+   folder on an external disk (`/run/media/$USER/Backup/restic`) or a restic URL
+   such as `sftp:user@host:/backups` (uses your SSH keys) or
+   `rest:https://host/repo`. Click **Save**.
+3. In the repository's card, enter a **password** and click **Save password**.
+   Each repository has its own, stored in your keyring (`secret-tool`). If no
+   keyring is available, it goes in `~/.config/omabackup/passwords/` with mode
+   600. **If you lose this password, the backups cannot be read.**
 4. Click **Initialise repository**. Skip this if the location already holds a
-   restic repository.
+   restic repository; **Check** reads it and shows its snapshots and size.
+
+Add more repositories the same way, for example an external disk and a remote
+server. Every backup goes to each repository that is switched on, one after the
+other. A repository on a disk that isn't plugged in is skipped while the others
+still run. Configs from earlier versions, with a single `repository`, are
+converted automatically, and their stored password keeps working.
 5. **Folders** tab: add folders, using **Browse…** or by typing `~/Projects`.
 
 ## Usage
@@ -73,11 +79,11 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
 | Where | What |
 |---|---|
 | Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
-| Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Changes** and **Restore**. |
+| Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Changes** and **Restore**. With several repositories, pick which one's snapshots to show. |
 | Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. **Dotfiles** backs up your dotfiles (see below). |
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
-| Repository | Location, password, initialise, open the live log. |
+| Repository | The list of repositories, each with an on/off switch and its state: initialised, disk connected, snapshot count and size, last backup. Expand one for its location, password, **Initialise repository** and **Check**. Open the live log. |
 
 Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc closes.
 
@@ -188,8 +194,9 @@ omarchy plugin remove io.github.dahorg.omabackup
 ```
 
 Optionally also delete your settings and state:
-`~/.config/omabackup/`, `~/.local/state/omabackup/`, and the keyring entry
-(`secret-tool clear service omabackup kind restic-password`). Your restic
+`~/.config/omabackup/`, `~/.local/state/omabackup/`, and the keyring entries
+(`secret-tool clear service omabackup kind restic-repo-password`, and
+`secret-tool clear service omabackup kind restic-password` from older versions). Your restic
 repository and its backups are never touched.
 
 ## License
