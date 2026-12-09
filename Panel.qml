@@ -35,6 +35,20 @@ Ui.Panel {
   readonly property var repos: status.repos || ({})
   readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
   property bool showAllRepos: false
+  property bool showAllDotfiles: false
+  readonly property var dotfilesScan: status.dotfiles || null
+  readonly property var dotfilesCfg: cfg.dotfiles || ({})
+  readonly property bool dotfilesOn: dotfilesCfg.enabled === true
+  readonly property real dotfilesMaxBytes: Number(dotfilesCfg.maxSizeMB || 500) * 1048576
+  // Scan results with the unsaved include/skip/size edits applied.
+  readonly property var dotfileItems: {
+    var scan = dotfilesScan && Array.isArray(dotfilesScan.items) ? dotfilesScan.items : []
+    return scan.map(function(item) { return Object.assign({}, item, { effective: root.dotfileStatus(item) }) })
+  }
+  readonly property var dotfilesIncluded: dotfileItems.filter(function(item) { return root.dotfileBackedUp(item.effective) })
+  readonly property var dotfilesFlagged: dotfileItems.filter(function(item) {
+    return item.effective === "large" || item.effective === "slow"
+  })
   // Per-snapshot change lists from `omabackup changes`, keyed by short id:
   // { loading: true } | { error: "…" } | the helper's JSON.
   property var changes: ({})
@@ -292,6 +306,54 @@ Ui.Panel {
     helper(["pick-folder"], null, function(ok, out) {
       if (ok) root.addPath(String(out).trim())
     })
+  }
+
+  function dotfileStatus(item) {
+    if (item.base === "covered") return "covered"
+    var include = dotfilesCfg.include || []
+    var skip = dotfilesCfg.skip || []
+    if (skip.indexOf(item.path) >= 0) return "user"
+    if (include.indexOf(item.path) >= 0) return "forced"
+    if ((item.base === "included" || item.base === "large") && item.bytes !== null && item.bytes !== undefined)
+      return Number(item.bytes) > dotfilesMaxBytes ? "large" : "included"
+    return item.base
+  }
+
+  function dotfileBackedUp(effective) { return effective === "included" || effective === "forced" }
+
+  // Keep include/skip minimal: an entry is listed only when it overrides
+  // what the built-in rules and the size limit would decide.
+  function setDotfile(item, backUp) {
+    var path = String(item.path)
+    edit(function(next) {
+      var d = next.dotfiles
+      d.include = (d.include || []).filter(function(p) { return p !== path })
+      d.skip = (d.skip || []).filter(function(p) { return p !== path })
+      var wouldBackUp = item.base === "included" && Number(item.bytes || 0) <= Number(d.maxSizeMB || 500) * 1048576
+      if (backUp && !wouldBackUp) d.include.push(path)
+      if (!backUp && (wouldBackUp || item.base === "large" || item.base === "slow" || item.base === "unknown")) d.skip.push(path)
+    })
+  }
+
+  function toggleDotfiles() {
+    var turningOn = !dotfilesOn
+    edit(function(next) { next.dotfiles.enabled = turningOn })
+    if (turningOn && !dotfilesScan) scanDotfiles()
+  }
+
+  function scanDotfiles() {
+    if (busy) return
+    busy = true
+    helper(["dotfiles-scan"], null, function(ok, out, err) {
+      root.busy = false
+      if (!ok) root.showMessage(err || strings.t("msg.dotfilesFailed"), true)
+      root.refresh()
+    })
+  }
+
+  function dotfileLabel(item) {
+    var size = item.bytes === null || item.bytes === undefined ? "" : "  ·  " + formatBytes(item.bytes)
+    return String(item.path) + size
   }
 
   function scanRepos() {
@@ -953,6 +1015,150 @@ Ui.Panel {
                 bordered: true
                 onClicked: root.browseFolder()
               }
+            }
+
+            // Dotfiles: every ~/.* entry except known caches and toolchains,
+            // worked out again at each backup, with a size limit for the rest.
+            Ui.PanelSeparator { width: parent.width; foreground: root.fg }
+
+            Ui.Toggle {
+              width: parent.width
+              label: strings.t("dotfiles.title")
+              description: strings.t("dotfiles.hint").arg(Commons.I18n.formatNumber(Number(root.dotfilesCfg.maxSizeMB || 500)))
+              checked: root.dotfilesOn
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              onClicked: root.toggleDotfiles()
+            }
+
+            Item {
+              visible: root.dotfilesOn
+              width: parent.width
+              height: Math.max(dotfilesSummary.implicitHeight, dotfilesScanButton.size)
+
+              Hint {
+                id: dotfilesSummary
+                anchors.left: parent.left
+                anchors.right: dotfilesScanButton.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                text: !root.dotfilesScan
+                  ? strings.t("dotfiles.notScanned")
+                  : strings.t("dotfiles.summary")
+                      .arg(Commons.I18n.formatNumber(root.dotfilesIncluded.length))
+                      .arg(root.formatBytes(root.dotfilesIncluded.reduce(function(sum, item) { return sum + Number(item.bytes || 0) }, 0)))
+                      .arg(Commons.I18n.formatNumber(root.dotfileItems.length - root.dotfilesIncluded.length
+                        - root.dotfileItems.filter(function(item) { return item.effective === "covered" }).length))
+              }
+
+              Ui.PanelActionButton {
+                id: dotfilesScanButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: String.fromCodePoint(0xF0450) // refresh
+                tooltipText: strings.t("dotfiles.scan")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                enabled: !root.busy
+                onClicked: root.scanDotfiles()
+              }
+            }
+
+            // Over the size limit: shown until included or skipped for good.
+            Hint {
+              visible: root.dotfilesOn && root.dotfilesFlagged.length > 0
+              width: parent.width
+              color: root.accent
+              text: strings.tn("dotfiles.flagged", root.dotfilesFlagged.length)
+                .arg(Commons.I18n.formatNumber(root.dotfilesFlagged.length))
+            }
+
+            Repeater {
+              model: root.dotfilesOn
+                ? (root.showAllDotfiles ? root.dotfileItems : root.dotfilesFlagged)
+                : []
+
+              delegate: Item {
+                id: dotfileRow
+                required property var modelData
+                readonly property string effective: String(modelData.effective)
+                readonly property bool backedUp: root.dotfileBackedUp(effective)
+                width: contentColumn.width
+                height: Math.max(dotfileText.implicitHeight, dotfileButton.implicitHeight)
+
+                Column {
+                  id: dotfileText
+                  anchors.left: parent.left
+                  anchors.right: dotfileButton.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+
+                  Label {
+                    width: parent.width
+                    elide: Text.ElideMiddle
+                    font.pixelSize: Style.font.bodySmall
+                    color: dotfileRow.backedUp ? root.fg : root.dim
+                    text: root.dotfileLabel(dotfileRow.modelData)
+                  }
+
+                  Label {
+                    width: parent.width
+                    font.pixelSize: Style.font.caption
+                    color: dotfileRow.effective === "large" || dotfileRow.effective === "slow" ? root.accent : root.dim
+                    text: strings.t("dotfiles.status." + dotfileRow.effective)
+                  }
+                }
+
+                Ui.Button {
+                  id: dotfileButton
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: dotfileRow.effective !== "covered"
+                  text: dotfileRow.backedUp ? strings.t("dotfiles.skip") : strings.t("dotfiles.include")
+                  foreground: root.fg
+                  accent: root.accent
+                  bordered: !dotfileRow.backedUp
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.setDotfile(dotfileRow.modelData, !dotfileRow.backedUp)
+                }
+              }
+            }
+
+            Flow {
+              visible: root.dotfilesOn && root.dotfileItems.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Ui.Button {
+                text: root.showAllDotfiles
+                  ? strings.t("dotfiles.hideAll")
+                  : strings.t("dotfiles.showAll").arg(Commons.I18n.formatNumber(root.dotfileItems.length))
+                foreground: root.fg
+                accent: root.accent
+                fontSize: Style.font.bodySmall
+                onClicked: root.showAllDotfiles = !root.showAllDotfiles
+              }
+            }
+
+            Ui.NumberField {
+              visible: root.dotfilesOn
+              label: strings.t("dotfiles.maxSize")
+              value: Number(root.dotfilesCfg.maxSizeMB || 500)
+              from: 1
+              to: 100000
+              stepSize: 100
+              foreground: root.fg
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fieldWidth: Style.space(120)
+              onModified: function(value) { root.edit(function(next) { next.dotfiles.maxSizeMB = value }) }
+            }
+
+            Hint {
+              visible: root.dotfilesOn
+              width: parent.width
+              text: strings.t("dotfiles.note")
             }
 
             Ui.PanelSeparator { width: parent.width; foreground: root.fg }

@@ -74,7 +74,7 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
 |---|---|
 | Bar icon | Left-click opens the panel; middle-click starts a backup. The icon changes while a backup runs, a strip shows progress, and a warning glyph appears after a failure or while setup is unfinished. |
 | Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Changes** and **Restore**. |
-| Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. |
+| Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. **Dotfiles** backs up your dotfiles (see below). |
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
 | Repository | Location, password, initialise, open the live log. |
@@ -92,6 +92,34 @@ count. The panel lists up to 500 entries; **Full list…** opens the complete
 `restic diff` in a terminal. The list for each new backup is worked out right
 after it finishes, and every list is cached in `~/.local/state/omabackup/changes/`,
 so opening it again is instant.
+
+### Dotfiles
+
+Turn on **Dotfiles** in the Folders tab to back up every file and folder in
+`~` whose name starts with a dot, plus `~/.local/bin`, `~/.local/state` and
+each entry in `~/.local/share`. The list is worked out again at every backup,
+so a dotfile you create tomorrow is included without any setup.
+
+Three rules keep it from pulling in hundreds of gigabytes of downloads:
+
+* **Built-in skips.** Caches, package stores, toolchains, AI models and VM
+  disks (`.cache`, `.npm`, `.nuget`, `.gradle`, `.rustup`, `.lmstudio`,
+  `.ollama`, `.wine`, `.local/share/Trash`, `.local/share/mise` and similar)
+  are skipped, and so are rebuildable folders inside entries that are kept
+  (`.vscode/extensions`, `.cargo/registry`, `.kube/cache`,
+  `.azure/cliextensions` and similar).
+* **A size limit** (500 MB by default). Anything bigger that isn't on the
+  skip list is skipped and flagged in the panel until you choose **Include**
+  or **Skip**, so a new tool that fills a dot folder with gigabytes can't grow
+  your backups without you noticing.
+* **Your choices win.** **Include** and **Skip** on any entry override both
+  rules; they are saved as `dotfiles.include` and `dotfiles.skip` in the config.
+
+`~/.config` is not part of Dotfiles; it stays an ordinary folder with its own
+excludes (it is in the default folders). Keys and tokens such as `~/.ssh`,
+`~/.gnupg`, `~/.kube` and `~/.git-credentials` are backed up on purpose:
+they are what you need on a new machine, and restic encrypts them with your
+repository password. `omabackup dotfiles-scan | jq` shows what would be picked.
 
 ### Rebuilding your git repos on a new machine
 

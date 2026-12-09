@@ -18,6 +18,7 @@
 #   omabackup changes [id]       What changed in a snapshot since the one before it (JSON)
 #   omabackup changes-text [id]  The same as a full text list in a pager (used by the panel)
 #   omabackup repos-scan         List git repos in the backed-up folders (JSON)
+#   omabackup dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
 #   omabackup repos-restore [snapshot] [--dry-run]
 #                                Clone repos from a backup's repo list that are
 #                                missing on disk (interactive, run in a terminal)
@@ -40,6 +41,7 @@ readonly LAST="$STATE_DIR/last.json"
 readonly PROGRESS="$STATE_DIR/progress.json"
 readonly SNAPSHOTS="$STATE_DIR/snapshots.json"
 readonly REPOS="$STATE_DIR/repos.json"
+readonly DOTFILES="$STATE_DIR/dotfiles.json"
 readonly CHANGES_DIR="$STATE_DIR/changes"
 readonly CHANGES_MAX=500
 readonly UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -70,7 +72,8 @@ default_config() {
   "excludes": ["~/.cache", "**/node_modules", "**/.venv", "**/target", "*.tmp"],
   "schedule": { "frequency": "off", "time": "02:00", "weekday": "Mon" },
   "retention": { "keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6 },
-  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true }
+  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true },
+  "dotfiles": { "enabled": false, "maxSizeMB": 500, "include": [], "skip": [] }
 }
 JSON
 }
@@ -107,7 +110,16 @@ normalize_config() {
         (if ($c.schedule.time | type) != "string" or ($c.schedule.time | test("^([01][0-9]|2[0-3]):[0-5][0-9]$") | not) then "schedule.time must be HH:MM" else empty end),
         (if (["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] | index($c.schedule.weekday)) == null then "schedule.weekday must be Mon..Sun" else empty end),
         ($c.retention | to_entries[] | select(.value | int_ok | not) | "retention.\(.key) must be a whole number 0-999"),
-        ($c.options | to_entries[] | select(.value | type != "boolean") | "options.\(.key) must be true or false")
+        ($c.options | to_entries[] | select(.value | type != "boolean") | "options.\(.key) must be true or false"),
+        (if ($c.dotfiles.enabled | type) != "boolean" then "dotfiles.enabled must be true or false" else empty end),
+        (if ($c.dotfiles.maxSizeMB | type) != "number" or $c.dotfiles.maxSizeMB != ($c.dotfiles.maxSizeMB | floor)
+            or $c.dotfiles.maxSizeMB < 1 or $c.dotfiles.maxSizeMB > 1000000
+           then "dotfiles.maxSizeMB must be a whole number 1-1000000" else empty end),
+        (["include", "skip"][] as $k
+          | if ($c.dotfiles[$k] | type) != "array" or ($c.dotfiles[$k] | length) > 300
+            then "dotfiles.\($k) must be a list of at most 300 entries"
+            else ($c.dotfiles[$k][] | select((str_ok(512) | not) or (test("^~/\\.[^/]+(/[^/]+)?$") | not) or test("(^|/)\\.\\.?(/|$)"))
+              | "invalid dotfiles.\($k) entry: \(tostring)") end)
       ] as $errors
     | if ($errors | length) > 0 then ($errors | join("\n") + "\n" | halt_error(1))
       else {
@@ -122,6 +134,10 @@ normalize_config() {
         options: {
           oneFileSystem: $c.options.oneFileSystem, skipOnBattery: $c.options.skipOnBattery,
           notify: $c.options.notify, repoManifest: $c.options.repoManifest
+        },
+        dotfiles: {
+          enabled: $c.dotfiles.enabled, maxSizeMB: $c.dotfiles.maxSizeMB,
+          include: ($c.dotfiles.include | unique), skip: ($c.dotfiles.skip | unique)
         }
       } end'
 }
@@ -305,12 +321,26 @@ cmd_backup() {
     p=$(expand_home "$p")
     if [[ -e $p ]]; then paths+=("$p"); else log "skipping missing folder: $p"; fi
   done < <(cfg '.paths[]')
+  if [[ $(cfg '.dotfiles.enabled') == true ]]; then
+    if cmd_dotfiles_scan backup >/dev/null; then
+      while IFS= read -r p; do paths+=("$(expand_home "$p")"); done \
+        < <(jq -r '.items[] | select(.status == "included" or .status == "forced") | .path' "$DOTFILES")
+      while IFS= read -r p; do excludes+=(--exclude "$(expand_home "$p")"); done \
+        < <(jq -r '.excludes[]' "$DOTFILES")
+      log "dotfiles: $(jq -r '"\(.included) included, \(.skipped) skipped"' "$DOTFILES")"
+      while IFS= read -r p; do log "dotfiles: skipped for size: $p"; done \
+        < <(jq -r '.items[] | select(.status == "large" or .status == "slow") | .path' "$DOTFILES")
+    else
+      log "could not work out the dotfiles; continuing without them"
+    fi
+  fi
   if ((${#paths[@]} == 0)); then
     write_last failed 1 "None of the configured folders exist" null "$started" "$manual"
     notify critical "Backup failed" "None of the configured folders exist"
     exit 1
   fi
   while IFS= read -r p; do excludes+=(--exclude "$(expand_home "$p")"); done < <(cfg '.excludes[]')
+  # The configured excludes are added after the dotfiles ones; restic does not mind the order.
 
   if [[ $(cfg '.options.repoManifest') == true ]]; then
     if cmd_repos_scan >/dev/null; then
@@ -321,7 +351,14 @@ cmd_backup() {
     fi
   fi
 
-  args=(backup --json --tag omabackup --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
+  # Compare with the latest omabackup snapshot from this host even when the
+  # folder list changed (new dotfiles, added folders), so restic only reads
+  # changed files instead of everything.
+  args=(backup --json --tag omabackup --group-by "host,tags" --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
+  # omabackup's own working files change every run and are rebuilt anyway;
+  # the repo list ($REPOS) is the one state file worth keeping.
+  local own
+  for own in "$CHANGES_DIR" "$PROGRESS" "$SNAPSHOTS" "$LAST" "$DOTFILES"; do args+=(--exclude "$own"); done
   [[ $(cfg '.options.oneFileSystem') == true ]] && args+=(--one-file-system)
 
   log "backing up ${#paths[@]} folder(s) to $(cfg '.repository')"
@@ -538,6 +575,127 @@ cmd_repos_restore() {
   echo
   echo "Done: $ok cloned, $failed failed. Uncommitted work and git-ignored files (.env and similar) are in the snapshot itself; use Restore in the panel to get them."
   notify normal "Repositories cloned" "$ok cloned, $failed failed"
+}
+
+# ---------------------------------------------------------------- dotfiles --
+
+# Dot entries that are caches, downloaded toolchains, package stores, models
+# or VM disks: everything here comes back by reinstalling or re-downloading.
+# Paths are relative to $HOME. ~/.config is not a dotfiles entry; add it as
+# a folder (it is in the default folders).
+readonly DOTFILES_BUILTIN_SKIP=(
+  .cache .config .npm .nuget .gradle .m2 .ivy2 .sbt .pub-cache .dart-tool .flutter
+  .rustup .go .gem .bundle .pyenv .conda .nvm .bun .deno .yarn .pnpm-store
+  .electron-gyp .node-gyp .expo .nx .ServiceHub .vscode-server .cursor-server .windsurf-server
+  .lmstudio .ollama .windows .wine .var .steam .mozilla .thumbnails .Trash
+  .local/share/Trash .local/share/Steam .local/share/flatpak .local/share/containers .local/share/docker
+  .local/share/mise .local/share/yarn .local/share/pnpm .local/share/NuGet .local/share/uv
+  .local/share/virtualenv .local/share/gvfs-metadata .local/share/baloo .local/share/tracker
+  .local/share/nvim .local/share/JetBrains .local/share/lutris
+)
+# Rebuildable folders inside entries that are otherwise worth keeping. These
+# become restic excludes and do not count toward an entry's size.
+readonly DOTFILES_BUILTIN_EXCLUDE=(
+  .vscode/extensions .cargo/registry .cargo/git .azure/cliextensions .azure/logs .kube/cache .kube/http-cache
+  .dotnet/tools .codex/packages .claude/plugins/cache .claude/plugins/marketplaces
+  .terraform.d/plugin-cache .tflint.d/plugins .docker/buildx .android/avd .android/cache
+)
+
+# Size in KiB of a file or folder, staying on one file system. Prints
+# nothing when it takes too long to measure (millions of small files).
+size_kib() { timeout 20 du -sk --one-file-system -- "$1" 2>/dev/null | awk '{print $1; exit}'; }
+
+# cmd_dotfiles_scan [backup]
+#   Lists every entry in ~ starting with a dot (and each entry in
+#   ~/.local/share, plus ~/.local/bin and ~/.local/state) with a status:
+#     included  backed up            forced   backed up: in dotfiles.include
+#     builtin   a known cache/toolchain       user     in dotfiles.skip
+#     large     over dotfiles.maxSizeMB        slow     too many files to measure
+#     covered   already inside a configured folder
+#   "base" is the status before dotfiles.include/skip are applied, so the
+#   panel can show the effect of an edit before it is saved. "backup" mode
+#   skips measuring entries whose status does not depend on their size.
+cmd_dotfiles_scan() {
+  local mode=${1:-scan}
+  ensure_config
+  local max_kib entry rel status base override size sub sub_kib display
+  max_kib=$(( $(cfg '.dotfiles.maxSizeMB') * 1024 ))
+  local -A include=() skip=() builtin=()
+  while IFS= read -r entry; do [[ -n $entry ]] && include[${entry#\~/}]=1; done < <(cfg '.dotfiles.include[]')
+  while IFS= read -r entry; do [[ -n $entry ]] && skip[${entry#\~/}]=1; done < <(cfg '.dotfiles.skip[]')
+  for entry in "${DOTFILES_BUILTIN_SKIP[@]}"; do builtin[$entry]=1; done
+  local -a covering=()
+  while IFS= read -r entry; do covering+=("$(expand_home "$entry")"); done < <(cfg '.paths[]')
+
+  local -a candidates=()
+  shopt -s nullglob dotglob
+  for entry in "$HOME"/.[!.]* "$HOME"/..?*; do
+    rel=${entry#"$HOME/"}
+    [[ $rel == .local ]] && continue
+    candidates+=("$rel")
+  done
+  for entry in "$HOME"/.local/bin "$HOME"/.local/state "$HOME"/.local/share/*; do
+    [[ -e $entry || -L $entry ]] && candidates+=("${entry#"$HOME/"}")
+  done
+  shopt -u nullglob dotglob
+
+  {
+    for rel in "${candidates[@]}"; do
+      entry="$HOME/$rel"
+      base=""
+      for sub in "${covering[@]}"; do
+        if [[ $entry == "$sub" || $entry == "$sub/"* ]]; then base=covered; break; fi
+      done
+      if [[ -z $base ]]; then
+        if [[ -n ${builtin[$rel]:-} || $rel == .zcompdump* || $rel == *.swp ]]; then base=builtin
+        elif [[ -S $entry || -p $entry ]]; then continue
+        fi
+      fi
+      override=""
+      if [[ $base != covered ]]; then
+        if [[ -n ${skip[$rel]:-} ]]; then override=user
+        elif [[ -n ${include[$rel]:-} ]]; then override=forced
+        fi
+      fi
+      size=""
+      if [[ -L $entry ]]; then size=0
+      elif [[ $mode == scan || ( -z $base && -z $override ) ]]; then
+        size=$(size_kib "$entry")
+        if [[ -n $size && -d $entry ]]; then
+          for sub in "${DOTFILES_BUILTIN_EXCLUDE[@]}"; do
+            [[ $sub == "$rel/"* && -e $HOME/$sub ]] || continue
+            sub_kib=$(size_kib "$HOME/$sub")
+            size=$(( size - ${sub_kib:-0} ))
+          done
+          ((size < 0)) && size=0
+        fi
+      fi
+      if [[ -z $base ]]; then
+        if [[ -n $override && $mode != scan ]]; then base=unknown
+        elif [[ -z $size ]]; then base=slow
+        elif ((size > max_kib)); then base=large
+        else base=included
+        fi
+      fi
+      status=${override:-$base}
+      # shellcheck disable=SC2088 # entries are shown and stored with a literal "~/"
+      display="~/$rel"
+      jq -nc --arg path "$display" --arg status "$status" --arg base "$base" --arg size "$size" \
+        --argjson dir "$([[ -d $entry && ! -L $entry ]] && echo true || echo false)" \
+        '{path: $path, status: $status, base: $base, dir: $dir,
+          bytes: (if $size == "" then null else ($size | tonumber) * 1024 end)}'
+    done
+  } | jq -sc --argjson now "$(now)" --argjson maxMB "$(cfg '.dotfiles.maxSizeMB')" \
+      --args '
+    {
+      scannedAt: $now, maxSizeMB: $maxMB,
+      included: map(select(.status == "included" or .status == "forced")) | length,
+      skipped: map(select(.status != "included" and .status != "forced" and .status != "covered")) | length,
+      includedBytes: (map(select(.status == "included" or .status == "forced") | .bytes // 0) | add // 0),
+      excludes: ($ARGS.positional | map("~/" + .)),
+      items: sort_by(.path)
+    }' "${DOTFILES_BUILTIN_EXCLUDE[@]}" | atomic_write "$DOTFILES"
+  cat "$DOTFILES"
 }
 
 forget_old() {
@@ -836,7 +994,8 @@ cmd_status() {
     --slurpfile last <(cat "$LAST" 2>/dev/null || echo null) \
     --slurpfile progress <( ([[ $running == true ]] && cat "$PROGRESS" 2>/dev/null) || echo null) \
     --slurpfile snapshots <(cat "$SNAPSHOTS" 2>/dev/null || echo null) \
-    --slurpfile repos <(cat "$REPOS" 2>/dev/null || echo null) '
+    --slurpfile repos <(cat "$REPOS" 2>/dev/null || echo null) \
+    --slurpfile dotfiles <(cat "$DOTFILES" 2>/dev/null || echo null) '
     {
       version: $version,
       resticInstalled: ($restic != ""), resticVersion: $restic,
@@ -846,11 +1005,12 @@ cmd_status() {
       running: $running, restoring: $restoring, diskMissing: $diskMissing,
       scheduleActive: $timer, nextRun: $next,
       progress: $progress[0], last: $last[0], snapshots: $snapshots[0], repos: $repos[0],
+      dotfiles: $dotfiles[0],
       config: $config[0]
     }'
 }
 
-usage() { sed -n '3,31p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,32p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local command=${1:-help}
@@ -873,6 +1033,7 @@ main() {
       valid_snapshot_arg "${1:-latest}" || die "invalid snapshot id"
       exec xdg-terminal-exec --app-id=omabackup.changes -- "$SELF" changes-text "${1:-latest}" ;;
     repos-scan) cmd_repos_scan ;;
+    dotfiles-scan) cmd_dotfiles_scan ;;
     repos-restore) cmd_repos_restore "$@" ;;
     repos-restore-terminal) exec xdg-terminal-exec --app-id=omabackup.repos -- "$SELF" repos-restore --pause "$@" ;;
     pick-folder) cmd_pick_folder ;;
