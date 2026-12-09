@@ -136,6 +136,7 @@
   "repo.passwordKeyring": "your keyring",
   "repo.passwordFile": "~/.config/omabackup/passwords (mode 600)",
   "repo.initHint": "Create a new, empty restic repository at this location",
+  "repo.pluginVersion": "Backup %1",
   "repo.resticVersion": "restic %1",
   "repo.resticMissing": "restic is not installed. Run: omarchy pkg add restic",
   "footer.unsaved": "Unsaved changes",

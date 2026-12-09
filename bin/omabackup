@@ -36,9 +36,11 @@
 
 set -uo pipefail
 
-readonly VERSION="1.0.0"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
 readonly SELF
+# The plugin's version lives in manifest.json only.
+VERSION=$(jq -r '.version // "unknown"' "$(dirname -- "$SELF")/../manifest.json" 2>/dev/null || echo unknown)
+readonly VERSION
 readonly CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omabackup"
 readonly CONFIG="$CONFIG_DIR/config.json"
 # Passwords: one keyring entry (or file in PASS_DIR) per repository id. The

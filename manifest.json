@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.dahorg.omabackup",
   "name": "Backup",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "dahorg",
   "license": "MIT",
   "homepage": "https://github.com/dahorg/omabackup",

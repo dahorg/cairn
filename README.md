@@ -186,6 +186,10 @@ omarchy plugin update io.github.dahorg.omabackup
 omarchy restart shell   # the bar caches widget code; a restart loads the new version
 ```
 
+The installed version is shown at the bottom of the **Repository** tab, and by
+`bin/omabackup version`. What changed in each version is in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Removal
 
 ```bash

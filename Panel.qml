@@ -1873,9 +1873,10 @@ Ui.Panel {
 
             Hint {
               width: parent.width
-              text: root.status.resticInstalled === true
-                ? strings.t("repo.resticVersion").arg(String(root.status.resticVersion || ""))
-                : strings.t("repo.resticMissing")
+              text: strings.t("repo.pluginVersion").arg(String(root.status.version || "?")) + "  \u00b7  "
+                + (root.status.resticInstalled === true
+                  ? strings.t("repo.resticVersion").arg(String(root.status.resticVersion || ""))
+                  : strings.t("repo.resticMissing"))
             }
           }
 
