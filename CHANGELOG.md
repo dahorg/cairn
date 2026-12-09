@@ -8,6 +8,21 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
+## 2.3.0 (2026-12-09)
+
+### Added
+
+- Restore into home: the house icon next to each snapshot's Restore button,
+  and `cairn restore-home`. Restores a snapshot into the home folder (also
+  from another machine with another user name). It first shows every file it
+  would replace and asks, then moves those files to
+  `~/cairn-restore/replaced-<time>/` and restores without overwriting
+  anything else. `--dry-run`, `--part`, `--host` and `--from` select what and
+  from where.
+- `restore.skip` in the config: paths in the home folder that are never
+  restored. Default: the monitor layout and Omarchy's migration, theme output
+  and monitor state. Cairn's own settings and state are always skipped.
+
 ## 2.2.0 (2026-12-09)
 
 ### Added

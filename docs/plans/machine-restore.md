@@ -71,22 +71,34 @@ Checked against this machine and the Omarchy source (`~/dev/omarchy`).
 - [x] Panel: an "Installed software" section under Folders with a summary
   (packages, AUR, flatpaks, services), a rescan button and the install button.
 
-## Step 2 — Restore into the home folder (2.3.0)
+## Step 2 — Restore into the home folder (2.3.0) — built on `feat/restore-home`
 
-- [ ] `cairn restore-home <snapshot>`: restore chosen parts (`~/.config`,
+- [x] `cairn restore-home <snapshot>`: restore chosen parts (`~/.config`,
   dotfiles, each folder) straight into `$HOME` instead of `~/cairn-restore`.
-- [ ] Files that would be overwritten are moved to
+- [x] Files that would be overwritten are moved to
   `~/cairn-restore/replaced-<time>/` first, so nothing is lost.
-- [ ] A skip list for files tied to the old hardware or the old install; the
+- [x] A skip list for files tied to the old hardware or the old install; the
   user can change it. Default: `~/.config/hypr/monitors.*`,
   `~/.local/state/omarchy/{migrations,current,monitors}`.
-- [ ] Cairn's own state (`~/.local/state/cairn`) and its passwords are never
+- [x] Cairn's own state (`~/.local/state/cairn`) and its passwords are never
   overwritten by a restore.
-- [ ] Panel: a "Restore into home…" action next to Restore, with a
+- [x] Panel: a "Restore into home…" action next to Restore, with a
   confirmation that lists what will be replaced.
 
-Open questions: which hardware-specific files go on the default skip list;
-whether to offer "only restore files that are missing" as a gentler mode.
+How it works: one `restic restore <snapshot>:<old home>/<part>` per backed-up
+folder (restic can't mix `--include` and `--exclude`, so the skip list
+becomes excludes relative to each folder), plus one `--include` restore for
+single files. A `--dry-run --overwrite if-changed -vv` pass finds the files
+marked `updated`; those are moved aside, then the real restore runs with
+`--overwrite never`, so nothing changed after the comparison is overwritten.
+
+Open questions:
+- The skip list can only be edited in the config file; a panel editor could
+  follow.
+- Whether to offer "only restore files that are missing" as a gentler mode.
+- Restoring `~/.config` while Hyprland and the shell run works, but they
+  reload as files change; the guided set-up (step 3) should suggest doing it
+  right after login and logging out afterwards.
 
 ## Step 3 — Guided set-up (2.4.0)
 

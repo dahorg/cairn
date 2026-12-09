@@ -98,6 +98,33 @@ Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc cl
 For a single file you can also run
 `restic -r <repo> mount ~/mnt` and browse.
 
+**Restore into home** (the house icon next to Restore) puts a snapshot back
+where it came from, for a new machine or a reinstall. It opens a terminal
+that lists what will be restored and compares it with this machine, then
+shows every existing file that differs from the backup. Nothing happens until
+you answer yes. Those files are then moved to
+`~/cairn-restore/replaced-<time>/` (with a `MOVED.txt` list) before the
+snapshot is restored, and files that are already the same are left alone. It
+works across machines: a snapshot from `/home/olduser` is restored into your
+home folder here.
+
+Some things are never restored this way:
+
+* Cairn's own settings, passwords and state (`~/.config/cairn`,
+  `~/.local/state/cairn`), which belong to this machine;
+* the skip list, `restore.skip` in the config. By default it holds what is tied
+  to the old screens or the old Omarchy install: `~/.config/hypr/monitors.*`
+  and `~/.local/state/omarchy/{migrations,current,monitors}`. Restoring
+  Omarchy's list of finished migrations onto a newer install would make it run
+  them again.
+* paths outside the home folder; use Restore for those.
+
+```bash
+cairn restore-home --dry-run                  # what would be restored and replaced
+cairn restore-home <snapshot> --part .config  # only ~/.config
+cairn restore-home --host oldbox              # latest snapshot of that machine
+```
+
 **Changes** shows what a snapshot added, changed and removed compared with the
 snapshot before it. A new or deleted folder is shown as one line with its file
 count. The panel lists up to 500 entries; **Full list…** opens the complete

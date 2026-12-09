@@ -282,6 +282,11 @@ Ui.Panel {
     })
   }
 
+  // Interactive: shows what would be replaced and asks first, in a terminal.
+  function restoreHome(id) {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "restore-home-terminal", String(id)])
+  }
+
   function repoInfo(id) {
     for (var i = 0; i < repositories.length; i++) if (String(repositories[i].id) === String(id)) return repositories[i]
     return null
@@ -971,6 +976,16 @@ Ui.Panel {
                       fontSize: Style.font.bodySmall
                       enabled: !root.restoring
                       onClicked: root.restore(snapshotRow.snapshotId)
+                    }
+
+                    Ui.PanelActionButton {
+                      anchors.verticalCenter: parent.verticalCenter
+                      iconText: String.fromCodePoint(0xF0F9C) // home import
+                      tooltipText: strings.t("snapshots.restoreHomeHint")
+                      foreground: root.fg
+                      fontFamily: root.fontFamily
+                      enabled: !root.restoring && !root.status.running
+                      onClicked: root.restoreHome(snapshotRow.snapshotId)
                     }
                   }
                 }

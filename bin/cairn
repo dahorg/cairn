@@ -23,6 +23,9 @@
 #   cairn restore <id>       Restore a snapshot into ~/cairn-restore/<id>-<time>
 #   cairn changes [id]       What changed in a snapshot since the one before it (JSON)
 #   cairn changes-text [id]  The same as a full text list in a pager (used by the panel)
+#   cairn restore-home [snapshot] [--host <name>] [--part <path>]... [--from <dir>] [--dry-run]
+#                                Restore a backup into the home folder, moving any file it
+#                                replaces to ~/cairn-restore/replaced-<time> (interactive)
 #   cairn repos-scan         List git repos in the backed-up folders (JSON)
 #   cairn dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
 #   cairn software-scan      List installed packages, flatpaks, enabled units and groups (JSON)
@@ -110,7 +113,9 @@ default_config() {
   "schedule": { "frequency": "off", "time": "02:00", "weekday": "Mon" },
   "retention": { "keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6 },
   "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true, "softwareList": true },
-  "dotfiles": { "enabled": false, "maxSizeMB": 500, "include": [], "skip": [] }
+  "dotfiles": { "enabled": false, "maxSizeMB": 500, "include": [], "skip": [] },
+  "restore": { "skip": [".config/hypr/monitors.*", ".local/state/omarchy/migrations",
+                        ".local/state/omarchy/current", ".local/state/omarchy/monitors"] }
 }
 JSON
 }
@@ -229,7 +234,11 @@ normalize_config() {
           | if ($c.dotfiles[$k] | type) != "array" or ($c.dotfiles[$k] | length) > 300
             then "dotfiles.\($k) must be a list of at most 300 entries"
             else ($c.dotfiles[$k][] | select((str_ok(512) | not) or (test("^~/\\.[^/]+(/[^/]+)?$") | not) or test("(^|/)\\.\\.?(/|$)"))
-              | "invalid dotfiles.\($k) entry: \(tostring)") end)
+              | "invalid dotfiles.\($k) entry: \(tostring)") end),
+        (if ($c.restore.skip | type) != "array" or ($c.restore.skip | length) > 100
+           then "restore.skip must be a list of at most 100 paths"
+           else ($c.restore.skip[] | select((str_ok(256) | not) or test("^[/~]") or test("(^|/)\\.\\.?(/|$)") or test("/$"))
+             | "invalid restore.skip entry (a path inside the home folder, like .config/hypr/monitors.*): \(tostring)") end)
       ] as $errors
     | if ($errors | length) > 0 then ($errors | join("\n") + "\n" | halt_error(1))
       else {
@@ -249,7 +258,8 @@ normalize_config() {
         dotfiles: {
           enabled: $c.dotfiles.enabled, maxSizeMB: $c.dotfiles.maxSizeMB,
           include: ($c.dotfiles.include | unique), skip: ($c.dotfiles.skip | unique)
-        }
+        },
+        restore: { skip: ($c.restore.skip | unique) }
       } end'
 }
 
@@ -882,6 +892,224 @@ dump_state_file() {
   [[ -n $stored ]] && "${RESTIC[@]}" dump "$snapshot" "$stored" >"$out" 2>/dev/null
 }
 
+# ------------------------------------------------------------ restore home --
+
+# Never restored into the home folder: Cairn's own settings, passwords and
+# state belong to this machine. restore.skip in the config adds to this.
+readonly RESTORE_NEVER=(".config/$TAG" ".local/state/$TAG" ".config/$OLD_NAME" ".local/state/$OLD_NAME")
+
+restore_home_cleanup() {
+  if [[ -n ${HOME_WORK:-} && -d $HOME_WORK ]]; then
+    rm -f -- "$HOME_WORK/replaced" "$HOME_WORK/err"
+    rmdir -- "$HOME_WORK" 2>/dev/null
+  fi
+  if [[ ${HOME_PAUSE:-0} == 1 ]]; then echo; read -r -p "Press Enter to close. " _; fi
+}
+
+# The old machine's home folder: from the snapshot's user name, else the
+# /home/<name> its paths share.
+snapshot_home() { # snapshot_home <snapshot json>
+  jq -r '
+    (.paths // []) as $p
+    | (if .username == "root" then "/root" else "/home/\(.username // "")" end) as $u
+    | if ($p | any(. == $u or startswith($u + "/"))) then $u
+      else ($p | map(capture("^(?<h>/home/[^/]+)(/|$)").h) | unique | if length == 1 then .[0] else "" end)
+      end' <<<"$1"
+}
+
+# skip_reason <part>: why a whole part is skipped, or nothing.
+# part_excludes <part>: restic excludes (relative to the part) for the skip
+# entries inside it. Both read the global HOME_SKIP.
+skip_reason() {
+  local pattern
+  for pattern in "${RESTORE_NEVER[@]}"; do
+    # shellcheck disable=SC2053 # glob match on purpose
+    if [[ $1 == $pattern || $1 == $pattern/* ]]; then echo "Cairn's own files"; return 0; fi
+  done
+  for pattern in "${HOME_SKIP[@]}"; do
+    # shellcheck disable=SC2053
+    if [[ $1 == $pattern || $1 == $pattern/* ]]; then echo "on the skip list"; return 0; fi
+  done
+}
+part_excludes() {
+  local pattern
+  for pattern in "${RESTORE_NEVER[@]}" "${HOME_SKIP[@]}"; do
+    if [[ $pattern == "$1"/* ]]; then printf '%s\n' "--exclude" "/${pattern#"$1"/}"; fi
+  done
+}
+
+# restore_part <part> <extra restic args...>: one restic restore, of a folder
+# part into ~/<part>, or with an empty part, of all file parts into ~.
+restore_part() {
+  local part=$1; shift
+  if [[ -n $part ]]; then
+    local -a excludes=()
+    mapfile -t excludes < <(part_excludes "$part")
+    "${RESTIC[@]}" restore "$HOME_SNAPSHOT:$HOME_FROM/$part" --target "$HOME/$part" "${excludes[@]}" "$@"
+  else
+    local -a includes=()
+    local f
+    for f in "${HOME_FILES[@]}"; do includes+=(--include "/$f"); done
+    "${RESTIC[@]}" restore "$HOME_SNAPSHOT:$HOME_FROM" --target "$HOME" "${includes[@]}" "$@"
+  fi
+}
+
+cmd_restore_home() {
+  local snapshot="" host="" from="" dry_run=false arg
+  local -a only=()
+  HOME_PAUSE=0 HOME_WORK=""
+  trap restore_home_cleanup EXIT
+  while (($# > 0)); do
+    arg=$1; shift
+    case $arg in
+      --pause) HOME_PAUSE=1 ;;
+      --dry-run) dry_run=true ;;
+      --host)
+        host=${1:-}; shift || true
+        [[ $host =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid host name" ;;
+      --from)
+        from=${1:-}; shift || true
+        [[ $from == /?* && $from != *"/.."* && $from != */ ]] || die "--from needs an absolute folder" ;;
+      --part)
+        arg=${1:-}; shift || true
+        [[ -n $arg && $arg != /* && $arg != "~"* && $arg != *".."* ]] || die "--part needs a path inside the home folder, like .config"
+        only+=("${arg%/}") ;;
+      latest) snapshot=latest ;;
+      *) [[ $arg =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id: $arg"; snapshot=$arg ;;
+    esac
+  done
+  ensure_config
+  have_restic || die "restic is not installed"
+  mkdir -p -- "$RUNTIME_DIR"
+  # A backup must not read the home folder while it is being replaced.
+  exec 9>"$LOCK"
+  flock -n 9 || die "a backup is running; try again when it has finished"
+
+  local RESTIC CHOSEN_SNAPSHOT="" info
+  restic_args
+  if [[ -z $snapshot ]]; then choose_snapshot "$host" "Restore the files of which machine?"; snapshot=$CHOSEN_SNAPSHOT; fi
+  info=$("${RESTIC[@]}" snapshots --json "$snapshot" 2>/dev/null | jq -c '.[0] // empty') || true
+  [[ -n $info ]] || die "snapshot '$snapshot' not found"
+  HOME_SNAPSHOT=$(jq -r '.id' <<<"$info")
+  HOME_FROM=${from:-$(snapshot_home "$info")}
+  [[ -n $HOME_FROM ]] || die "could not tell which folder was the home folder in this snapshot; give it with --from /home/<name>"
+  mapfile -t HOME_SKIP < <(cfg '.restore.skip[]')
+
+  echo "Snapshot ${HOME_SNAPSHOT:0:8} from $(jq -r '.hostname' <<<"$info"), $(jq -r '.time[0:16] | sub("T"; " ")' <<<"$info")."
+  echo "Its home folder $HOME_FROM is restored into $HOME."
+
+  # Parts: the backed-up paths inside the old home folder.
+  local -a dirs=() outside=() skipped=() paths=()
+  HOME_FILES=()
+  local p rel reason types o keep
+  mapfile -t paths < <(jq -r '.paths[]' <<<"$info")
+  types=$("${RESTIC[@]}" ls --json "$HOME_SNAPSHOT" "${paths[@]}" 2>/dev/null \
+    | jq -r 'select(.struct_type == "node") | [.path, .type] | @tsv') || true
+  for p in "${paths[@]}"; do
+    if [[ $p != "$HOME_FROM"/* ]]; then outside+=("$p"); continue; fi
+    rel=${p#"$HOME_FROM"/}
+    if ((${#only[@]} > 0)); then
+      keep=false
+      for o in "${only[@]}"; do [[ $rel == "$o" || $rel == "$o"/* ]] && keep=true; done
+      [[ $keep == true ]] || continue
+    fi
+    reason=$(skip_reason "$rel")
+    # shellcheck disable=SC2088 # a literal "~/" for display
+    if [[ -n $reason ]]; then skipped+=("~/$rel ($reason)"); continue; fi
+    case "$(awk -F'\t' -v p="$p" '$1 == p {print $2; exit}' <<<"$types")" in
+      dir) dirs+=("$rel") ;;
+      file|symlink) HOME_FILES+=("$rel") ;;
+      *) skipped+=("$HOME_FROM/$rel (not found in the snapshot)") ;;
+    esac
+  done
+  ((${#dirs[@]} + ${#HOME_FILES[@]} > 0)) || die "nothing in this snapshot to restore into the home folder"
+
+  echo
+  echo "To restore:"
+  for rel in "${dirs[@]}"; do echo "  ~/$rel/"; done
+  for rel in "${HOME_FILES[@]}"; do echo "  ~/$rel"; done
+  if ((${#skipped[@]} > 0)); then echo "Skipped:"; printf '  %s\n' "${skipped[@]}"; fi
+  if ((${#outside[@]} > 0)); then
+    echo "Outside the home folder (use Restore, into ~/cairn-restore, for these):"
+    printf '  %s\n' "${outside[@]}"
+  fi
+  if ((${#HOME_SKIP[@]} > 0)); then echo "Skip list (restore.skip in the config):"; printf '  ~/%s\n' "${HOME_SKIP[@]}"; fi
+
+  # Dry run: which existing files would be replaced.
+  HOME_WORK=$(mktemp -d -- "$RUNTIME_DIR/cairn-home.XXXXXX") || die "could not create a temp folder"
+  local replaced="$HOME_WORK/replaced" part
+  : >"$replaced"
+  echo
+  echo "Comparing with this machine…"
+  for part in "${dirs[@]}" ""; do
+    if [[ -z $part ]] && ((${#HOME_FILES[@]} == 0)); then continue; fi
+    if ! restore_part "$part" --dry-run --json -vv --overwrite if-changed 2>"$HOME_WORK/err" \
+      | jq -j --arg prefix "${part:+/$part}" '
+          select(.message_type == "verbose_status" and .action == "updated" and (.item | type) == "string")
+          | $prefix + .item + "\u0000"' >>"$replaced"; then
+      die "comparing ~/${part:-(files)} failed: $(tail -n1 "$HOME_WORK/err")"
+    fi
+  done
+  local -a moving=()
+  local item
+  mapfile -d '' -t moving <"$replaced"
+  for item in "${moving[@]}"; do
+    [[ $item == /?* && $item != *"/../"* && $item != *"/.." ]] || die "unexpected path from restic: $item"
+  done
+
+  echo
+  if ((${#moving[@]} == 0)); then
+    echo "No existing file would be replaced. Files that are already the same are left alone."
+  else
+    echo "${#moving[@]} existing files differ from the backup and would be replaced:"
+    printf '  ~%s\n' "${moving[@]:0:30}"
+    if ((${#moving[@]} > 30)); then echo "  … and $((${#moving[@]} - 30)) more"; fi
+  fi
+  if [[ $dry_run == true ]]; then echo; echo "Dry run: nothing changed."; return 0; fi
+
+  local aside
+  aside="$HOME/cairn-restore/replaced-$(date +%Y%m%d-%H%M%S)"
+  echo
+  if ((${#moving[@]} > 0)); then echo "They are moved to $aside first, so nothing is lost."; fi
+  read -r -p "Restore into $HOME now? [y/N] " arg
+  [[ $arg == [yY]* ]] || { echo "Nothing restored."; return 0; }
+
+  local moved=0
+  if ((${#moving[@]} > 0)); then
+    mkdir -p -- "$aside" || die "could not create $aside"
+    for item in "${moving[@]}"; do
+      [[ -e $HOME$item || -L $HOME$item ]] || continue
+      if mkdir -p -- "$(dirname -- "$aside$item")" && mv -- "$HOME$item" "$aside$item"; then
+        ((moved++))
+        printf '%s\n' "~$item" >>"$aside/MOVED.txt"
+      fi
+    done
+    echo "Moved $moved files to $aside."
+  fi
+
+  # --overwrite never: whatever is still there was the same in the dry run,
+  # or changed since; either way it is not replaced without a copy.
+  local failed=0
+  for part in "${dirs[@]}"; do
+    echo; echo "==> ~/$part"
+    restore_part "$part" --overwrite never || ((failed++))
+  done
+  if ((${#HOME_FILES[@]} > 0)); then
+    echo; echo "==> files in ~"
+    restore_part "" --overwrite never || ((failed++))
+  fi
+
+  echo
+  if ((failed > 0)); then
+    echo "Finished with errors: $failed part(s) failed, see above."
+    notify critical "Restore into home failed" "$failed part(s) failed"
+    return 1
+  fi
+  echo "Done. Log out and back in so every app picks up its restored settings."
+  if ((moved > 0)); then echo "The replaced files are in $aside (listed in MOVED.txt)."; fi
+  notify normal "Restored into home" "Log out and back in to finish"
+}
+
 # ---------------------------------------------------------------- software --
 
 # Names read back from a snapshot reach pacman, yay, flatpak, systemctl and
@@ -992,10 +1220,11 @@ show_list() { # show_list <title> <lines>
   printf '%s\n' "${items[@]}" | column -c "${COLUMNS:-100}" | sed 's/^/  /'
 }
 
-# Pick the snapshot to read the list from: with several hosts in the
-# repository, ask which machine to copy (the newest first).
-choose_software_snapshot() { # sets SOFTWARE_SNAPSHOT
-  local host=$1 rows choice
+# choose_snapshot <host> <question>: the latest snapshot of one machine. With
+# several hosts in the repository, ask which one (the newest first). Sets
+# CHOSEN_SNAPSHOT. Needs RESTIC (restic_args).
+choose_snapshot() {
+  local host=$1 question=$2 rows choice
   rows=$("${RESTIC[@]}" snapshots --json "${TAG_FILTER[@]}" 2>/dev/null \
     | jq -r 'group_by(.hostname) | map(max_by(.time)) | sort_by(.time) | reverse | .[]
              | [.hostname, .id, .short_id, (.time | .[0:16] | sub("T"; " "))] | @tsv') \
@@ -1014,12 +1243,12 @@ choose_software_snapshot() { # sets SOFTWARE_SNAPSHOT
       IFS=$'\t' read -r h _ short when <<<"${rowlist[$i]}"
       printf '  %d) %s  (latest %s, %s)%s\n' "$((i + 1))" "$h" "$short" "$when" "$([[ $h == "$(uname -n)" ]] && echo "  this machine")"
     done
-    read -r -p "Copy the software of which machine? [1] " choice
+    read -r -p "$question [1] " choice
     [[ -z $choice ]] && choice=1
     if ! [[ $choice =~ ^[0-9]+$ ]] || ((choice < 1 || choice > ${#rowlist[@]})); then die "no such choice"; fi
     rowlist=("${rowlist[$((choice - 1))]}")
   fi
-  IFS=$'\t' read -r _ SOFTWARE_SNAPSHOT _ _ <<<"${rowlist[0]}"
+  IFS=$'\t' read -r _ CHOSEN_SNAPSHOT _ _ <<<"${rowlist[0]}"
 }
 
 software_restore_omarchy() {
@@ -1091,9 +1320,9 @@ cmd_software_restore() {
   ensure_config
   have_restic || die "restic is not installed"
   command -v pacman >/dev/null 2>&1 || die "pacman is not installed"
-  local RESTIC SOFTWARE_SNAPSHOT=""
+  local RESTIC CHOSEN_SNAPSHOT=""
   restic_args
-  if [[ -z $snapshot ]]; then choose_software_snapshot "$host"; snapshot=$SOFTWARE_SNAPSHOT; fi
+  if [[ -z $snapshot ]]; then choose_snapshot "$host" "Copy the software of which machine?"; snapshot=$CHOSEN_SNAPSHOT; fi
   mkdir -p -- "$RUNTIME_DIR"
   SOFTWARE_LIST=$(mktemp -- "$RUNTIME_DIR/cairn-software.XXXXXX") || die "could not create a temp file"
   echo "Reading the software list from snapshot ${snapshot:0:8}…"
@@ -1697,7 +1926,7 @@ cmd_status() {
     }'
 }
 
-usage() { sed -n '3,39p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,42p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local -a repo_opt=()
@@ -1721,6 +1950,8 @@ main() {
     snapshots-refresh) cmd_snapshots_refresh ;;
     restore) cmd_restore "$@" ;;
     restore-run) cmd_restore_run "$@" ;;
+    restore-home) cmd_restore_home "$@" ;;
+    restore-home-terminal) exec xdg-terminal-exec --app-id=cairn.restore -- "$SELF" "${repo_opt[@]}" restore-home --pause "$@" ;;
     changes) cmd_changes "$@" ;;
     changes-text) cmd_changes_text "$@" ;;
     changes-terminal)
