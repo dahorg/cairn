@@ -1,7 +1,7 @@
 import QtQuick
 import qs.Commons
 
-// The omabackup mark. Renders icon.svg itself, so the bar, the panel, the
+// The cairn mark. Renders icon.svg itself, so the bar, the panel, the
 // README and the repository all show exactly the same icon.
 Item {
   id: root

@@ -1,11 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
-  <title id="title">omabackup</title>
+  <title id="title">Cairn</title>
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#2a3140"/>
       <stop offset="1" stop-color="#171b23"/>
     </linearGradient>
-    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="stone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#eef2f7"/>
+      <stop offset="1" stop-color="#bcc5d1"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#7ee0c3"/>
       <stop offset="1" stop-color="#3fae95"/>
     </linearGradient>
@@ -14,15 +18,11 @@
   <!-- tile -->
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
 
-  <!-- restore arrow: open ring with the head at the top right -->
-  <path d="M 198 86 A 84 84 0 1 0 211 138"
-        fill="none" stroke="url(#ring)" stroke-width="22" stroke-linecap="round"/>
-  <path d="M 172 70 L 212 58 L 218 102 Z" fill="#7ee0c3" stroke="#7ee0c3" stroke-width="8" stroke-linejoin="round"/>
-
-  <!-- storage stack; heavy strokes and one band so it still reads at bar size -->
-  <g fill="none" stroke="#e6ebf2" stroke-width="16" stroke-linejoin="round" stroke-linecap="round">
-    <ellipse cx="128" cy="94" rx="46" ry="15"/>
-    <path d="M 82 94 V 162 A 46 15 0 0 0 174 162 V 94"/>
-    <path d="M 82 128 A 46 15 0 0 0 174 128"/>
-  </g>
+  <!-- a cairn: stones stacked one on another, each a snapshot to return to.
+       Few, large shapes with clear gaps so it still reads at bar size. -->
+  <ellipse cx="128" cy="190" rx="74" ry="26" fill="url(#stone)"/>
+  <ellipse cx="120" cy="146" rx="55" ry="21" fill="url(#stone)"/>
+  <ellipse cx="134" cy="107" rx="40" ry="17" fill="url(#stone)"/>
+  <!-- the newest stone, on top -->
+  <ellipse cx="126" cy="73" rx="26" ry="14" fill="url(#cap)"/>
 </svg>

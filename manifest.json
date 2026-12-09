@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.dahorg.omabackup",
-  "name": "Backup",
-  "version": "1.0.0",
+  "id": "io.github.dahorg.cairn",
+  "name": "Cairn",
+  "version": "2.0.0",
   "author": "dahorg",
   "license": "MIT",
-  "homepage": "https://github.com/dahorg/omabackup",
+  "homepage": "https://github.com/dahorg/cairn",
   "icon": "󰗂",
-  "description": "Encrypted restic backups from the Omarchy bar: pick folders and excludes, schedule runs with a systemd user timer, run or stop jobs by hand, and browse or restore snapshots.",
+  "description": "Encrypted restic backups from the Omarchy bar, to as many repositories as you like: pick folders, excludes and dotfiles, schedule runs with a systemd user timer, run or stop jobs by hand, and browse or restore snapshots.",
   "kinds": [
     "bar-widget"
   ],
@@ -15,8 +15,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Backup",
-    "description": "restic backup status, manual jobs, schedule, folders and snapshots.",
+    "displayName": "Cairn",
+    "description": "restic backups: status, manual runs, schedule, folders, repositories and snapshots.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right"

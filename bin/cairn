@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# omabackup — restic backup helper used by the io.github.dahorg.omabackup
+# cairn — restic backup helper used by the io.github.dahorg.cairn
 # Omarchy shell plugin. Every action the panel takes goes through this script,
 # with values passed as separate argv entries or as JSON on stdin; nothing is
 # ever spliced into a shell string.
@@ -9,37 +9,39 @@
 # one repository take --repo <id> before the command name; without it they use
 # the first enabled repository.
 #
-#   omabackup status             JSON status for the panel (fast, no restic calls)
-#   omabackup config-get         Print the config (creates defaults on first use)
-#   omabackup config-set         Validate config JSON from stdin, save, apply schedule
-#   omabackup --repo <id> password-set
+#   cairn status             JSON status for the panel (fast, no restic calls)
+#   cairn config-get         Print the config (creates defaults on first use)
+#   cairn config-set         Validate config JSON from stdin, save, apply schedule
+#   cairn --repo <id> password-set
 #                                Store that repository's password read from stdin
-#   omabackup --repo <id> init   Initialise that restic repository
-#   omabackup start              Start a manual backup in the background
-#   omabackup stop               Stop a running backup or restore
-#   omabackup backup [--manual]  Back up to every enabled repository, in the foreground (used by systemd)
-#   omabackup snapshots-refresh  Refresh the cached snapshot list and size of every
+#   cairn --repo <id> init   Initialise that restic repository
+#   cairn start              Start a manual backup in the background
+#   cairn stop               Stop a running backup or restore
+#   cairn backup [--manual]  Back up to every enabled repository, in the foreground (used by systemd)
+#   cairn snapshots-refresh  Refresh the cached snapshot list and size of every
 #                                repository, or only of the one given with --repo
-#   omabackup restore <id>       Restore a snapshot into ~/omabackup-restore/<id>-<time>
-#   omabackup changes [id]       What changed in a snapshot since the one before it (JSON)
-#   omabackup changes-text [id]  The same as a full text list in a pager (used by the panel)
-#   omabackup repos-scan         List git repos in the backed-up folders (JSON)
-#   omabackup dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
-#   omabackup repos-restore [snapshot] [--dry-run]
+#   cairn restore <id>       Restore a snapshot into ~/cairn-restore/<id>-<time>
+#   cairn changes [id]       What changed in a snapshot since the one before it (JSON)
+#   cairn changes-text [id]  The same as a full text list in a pager (used by the panel)
+#   cairn repos-scan         List git repos in the backed-up folders (JSON)
+#   cairn dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
+#   cairn repos-restore [snapshot] [--dry-run]
 #                                Clone repos from a backup's repo list that are
 #                                missing on disk (interactive, run in a terminal)
-#   omabackup pick-folder        Folder chooser (zenity); prints the chosen path
-#   omabackup open-log           Follow the backup log in a terminal
-#   omabackup log [lines]        Print recent log lines
-#   omabackup schedule-apply     (Re)write the systemd user timer from the config
-#   omabackup uninstall          Disable the timer and remove its unit files
+#   cairn pick-folder        Folder chooser (zenity); prints the chosen path
+#   cairn open-log           Follow the backup log in a terminal
+#   cairn log [lines]        Print recent log lines
+#   cairn schedule-apply     (Re)write the systemd user timer from the config
+#   cairn uninstall          Disable the timer and remove its unit files
 
 set -uo pipefail
 
-readonly VERSION="1.0.0"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
 readonly SELF
-readonly CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omabackup"
+# The plugin's version lives in manifest.json only.
+VERSION=$(jq -r '.version // "unknown"' "$(dirname -- "$SELF")/../manifest.json" 2>/dev/null || echo unknown)
+readonly VERSION
+readonly CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cairn"
 readonly CONFIG="$CONFIG_DIR/config.json"
 # Passwords: one keyring entry (or file in PASS_DIR) per repository id. The
 # single-repository versions (LEGACY_*) are still read for the "default"
@@ -47,7 +49,7 @@ readonly CONFIG="$CONFIG_DIR/config.json"
 readonly PASS_DIR="$CONFIG_DIR/passwords"
 readonly LEGACY_PASSFILE="$CONFIG_DIR/repo-password"
 readonly LEGACY_SECRET_ATTRS=(service omabackup kind restic-password)
-readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omabackup"
+readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cairn"
 readonly LAST="$STATE_DIR/last.json"
 readonly PROGRESS="$STATE_DIR/progress.json"
 readonly REPOS="$STATE_DIR/repos.json"
@@ -60,19 +62,31 @@ readonly CHANGES_MAX=500
 readonly MAX_REPOSITORIES=10
 readonly UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 readonly RUNTIME_DIR="${XDG_RUNTIME_DIR:-$STATE_DIR}"
-readonly LOCK="$RUNTIME_DIR/omabackup.lock"
-readonly UNIT_SCHEDULED="omabackup.service"
-readonly UNIT_TIMER="omabackup.timer"
-readonly UNIT_MANUAL="omabackup-manual.service"
-readonly UNIT_RESTORE="omabackup-restore.service"
+readonly LOCK="$RUNTIME_DIR/cairn.lock"
+readonly UNIT_SCHEDULED="cairn.service"
+readonly UNIT_TIMER="cairn.timer"
+readonly UNIT_MANUAL="cairn-manual.service"
+readonly UNIT_RESTORE="cairn-restore.service"
+# Every snapshot cairn makes carries this tag.
+readonly TAG="cairn"
+
+# Until 2.0.0 the plugin was called omabackup. migrate_from_omabackup moves its
+# config, state and timer over; its keyring entries are still read, and its
+# snapshots are retagged once per repository (retag_old_snapshots).
+readonly OLD_NAME="omabackup"
+readonly OLD_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$OLD_NAME"
+readonly OLD_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$OLD_NAME"
+readonly OLD_UNITS=("$OLD_NAME.timer" "$OLD_NAME.service" "$OLD_NAME-manual.service" "$OLD_NAME-restore.service")
+# Listing and retention match both tags, so snapshots not yet retagged still show.
+readonly TAG_FILTER=(--tag "$TAG" --tag "$OLD_NAME")
 
 # Set by --repo and select_repo.
 OPT_REPO=""
 REPO_ID=""
 REPO_URL=""
 
-die() { echo "omabackup: $*" >&2; exit 1; }
-log() { echo "omabackup: $*" >&2; }
+die() { echo "cairn: $*" >&2; exit 1; }
+log() { echo "cairn: $*" >&2; }
 now() { date +%s; }
 
 atomic_write() { # atomic_write <file>  (content on stdin)
@@ -120,7 +134,40 @@ migrate_legacy_state() {
   return 0
 }
 
+# Take over an omabackup install: move its config and state folders (only when
+# cairn has none yet), and replace its systemd timer, whose ExecStart points
+# into the old plugin folder, with cairn's. Runs from ensure_config, so the
+# first status poll after installing cairn does it.
+migrate_from_omabackup() {
+  if [[ -d $OLD_CONFIG_DIR && ! -e $CONFIG_DIR ]]; then
+    mv -- "$OLD_CONFIG_DIR" "$CONFIG_DIR" && log "moved $OLD_CONFIG_DIR to $CONFIG_DIR"
+  fi
+  if [[ -d $OLD_STATE_DIR && ! -e $STATE_DIR ]]; then
+    mv -- "$OLD_STATE_DIR" "$STATE_DIR" && log "moved $OLD_STATE_DIR to $STATE_DIR"
+  fi
+
+  local unit found=0
+  for unit in "${OLD_UNITS[@]:0:2}"; do
+    [[ -f $UNIT_DIR/$unit ]] && grep -q "Managed by the io.github.dahorg.$OLD_NAME Omarchy plugin" "$UNIT_DIR/$unit" && found=1
+  done
+  ((found)) || return 0
+  # Leave a running backup or restore alone; the next poll tries again.
+  for unit in "${OLD_UNITS[@]:1}"; do unit_active "$unit" && return 0; done
+  systemctl --user disable --now "$OLD_NAME.timer" >/dev/null 2>&1 || true
+  rm -f -- "$UNIT_DIR/$OLD_NAME.timer" "$UNIT_DIR/$OLD_NAME.service"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  log "removed the $OLD_NAME timer"
+  [[ -f $CONFIG ]] && SCHEDULE_PENDING=1
+  return 0
+}
+SCHEDULE_PENDING=0
+
 ensure_config() {
+  migrate_from_omabackup
+  if ((SCHEDULE_PENDING)); then
+    SCHEDULE_PENDING=0
+    write_schedule || log "could not set up the cairn timer; save the schedule again"
+  fi
   if [[ -f $CONFIG ]]; then
     # Fill in settings added by newer plugin versions; user values win.
     local merged
@@ -217,13 +264,19 @@ valid_repo_id() { [[ $1 =~ ^[a-z0-9]{1,16}$ ]]; }
 
 # Keyring attributes for a repository's password. The "kind" differs from the
 # legacy entry's, so a lookup of either never matches the other.
-secret_attrs() { printf '%s\n' service omabackup kind restic-repo-password repo "$1"; }
+# secret_attrs <id> [service]: service defaults to cairn; omabackup's entries
+# (saved before the rename) are looked up with service omabackup.
+secret_attrs() { printf '%s\n' service "${2:-$TAG}" kind restic-repo-password repo "$1"; }
 
-password_source() { # password_source <id>: prints file, keyring, legacy-file, legacy-keyring or nothing
-  local id=$1 attrs
+# password_source <id>: prints file, keyring, old-keyring, legacy-file,
+# legacy-keyring or nothing.
+password_source() {
+  local id=$1 attrs old
   mapfile -t attrs < <(secret_attrs "$id")
+  mapfile -t old < <(secret_attrs "$id" "$OLD_NAME")
   if [[ -s $PASS_DIR/$id ]]; then echo file
   elif have_secret_tool && secret-tool lookup "${attrs[@]}" >/dev/null 2>&1; then echo keyring
+  elif have_secret_tool && secret-tool lookup "${old[@]}" >/dev/null 2>&1; then echo old-keyring
   elif [[ $id == default && -s $LEGACY_PASSFILE ]]; then echo legacy-file
   elif [[ $id == default ]] && have_secret_tool && secret-tool lookup "${LEGACY_SECRET_ATTRS[@]}" >/dev/null 2>&1; then
     echo legacy-keyring
@@ -254,24 +307,43 @@ restic_args() { # fills the global RESTIC array with the selected repository + p
   case "$(password_source "$REPO_ID")" in
     file) RESTIC+=(--password-file "$PASS_DIR/$REPO_ID") ;;
     keyring) RESTIC+=(--password-command "secret-tool lookup $(secret_attrs "$REPO_ID" | tr '\n' ' ')") ;;
+    old-keyring) RESTIC+=(--password-command "secret-tool lookup $(secret_attrs "$REPO_ID" "$OLD_NAME" | tr '\n' ' ')") ;;
     legacy-file) RESTIC+=(--password-file "$LEGACY_PASSFILE") ;;
     legacy-keyring) RESTIC+=(--password-command "secret-tool lookup ${LEGACY_SECRET_ATTRS[*]}") ;;
     *) die "no password set for repository $REPO_URL" ;;
   esac
 }
 
-# set_repo_info <true|false>: whether restic found a repository at the
-# selected location, as last seen by init, a snapshot refresh or a backup.
+# set_repo_info <key> <json>: record a fact about the selected repository in
+# its info.json: initialised (whether restic found a repository there, as last
+# seen by init, a snapshot refresh or a backup) or retagged.
 set_repo_info() {
+  local file
+  file="$(repo_dir)/info.json"
   mkdir -p -- "$(repo_dir)"
-  jq -n --argjson initialised "$1" --argjson now "$(now)" '{initialised: $initialised, checkedAt: $now}' \
-    | atomic_write "$(repo_dir)/info.json"
+  { cat "$file" 2>/dev/null || echo '{}'; } \
+    | jq -c --arg key "$1" --argjson value "$2" --argjson now "$(now)" \
+        '(objects // {}) + {($key): $value} + (if $key == "initialised" then {checkedAt: $now} else {} end)' \
+    | atomic_write "$file"
+}
+
+# Give snapshots made under the old name the cairn tag, once per repository,
+# so retention and the parent snapshot of the next backup see one history.
+# Rewrites only snapshot metadata (their ids change), never file data.
+retag_old_snapshots() {
+  [[ $(jq -r '.retagged // false' "$(repo_dir)/info.json" 2>/dev/null) == true ]] && return 0
+  log "$REPO_URL: retagging $OLD_NAME snapshots as $TAG"
+  if "${RESTIC[@]}" tag --tag "$OLD_NAME" --add "$TAG" --remove "$OLD_NAME" >&2; then
+    set_repo_info retagged true
+  else
+    log "$REPO_URL: could not retag the old snapshots; will try again next backup"
+  fi
 }
 
 notify() { # notify <urgency> <summary> [body]
   [[ $(cfg '.options.notify') == true ]] || return 0
   command -v notify-send >/dev/null 2>&1 || return 0
-  notify-send --app-name=Backup --urgency="$1" --icon=drive-harddisk "$2" "${3:-}" 2>/dev/null || true
+  notify-send --app-name=Cairn --urgency="$1" --icon=drive-harddisk "$2" "${3:-}" 2>/dev/null || true
 }
 
 on_ac_power() {
@@ -340,7 +412,7 @@ cmd_password_set() {
   mkdir -p -- "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
   mapfile -t attrs < <(secret_attrs "$REPO_ID")
   if have_secret_tool && printf '%s' "$password" \
-      | secret-tool store --label="omabackup restic repository $REPO_URL" "${attrs[@]}" 2>/dev/null; then
+      | secret-tool store --label="cairn restic repository $REPO_URL" "${attrs[@]}" 2>/dev/null; then
     rm -f -- "$PASS_DIR/$REPO_ID"
     echo keyring
   else
@@ -349,7 +421,11 @@ cmd_password_set() {
     chmod 600 "$PASS_DIR/$REPO_ID"
     echo file
   fi
-  # The migrated repository's new password replaces the single-repository one.
+  # The new password replaces any saved under the old name.
+  if have_secret_tool; then
+    mapfile -t attrs < <(secret_attrs "$REPO_ID" "$OLD_NAME")
+    secret-tool clear "${attrs[@]}" >/dev/null 2>&1
+  fi
   if [[ $REPO_ID == default ]]; then
     rm -f -- "$LEGACY_PASSFILE"
     have_secret_tool && secret-tool clear "${LEGACY_SECRET_ATTRS[@]}" >/dev/null 2>&1
@@ -366,7 +442,7 @@ cmd_init() {
   restic_args
   if repo_disk_missing; then die "$(dirname -- "$REPO_URL") does not exist; is the backup disk connected?"; fi
   if "${RESTIC[@]}" cat config >/dev/null 2>&1; then
-    set_repo_info true
+    set_repo_info initialised true
     echo "repository already initialised"
     return 0
   fi
@@ -374,7 +450,7 @@ cmd_init() {
     mkdir -p -- "$REPO_URL" || die "could not create $REPO_URL"
   fi
   "${RESTIC[@]}" init || exit 1
-  set_repo_info true
+  set_repo_info initialised true
 }
 
 cmd_start() {
@@ -384,7 +460,7 @@ cmd_start() {
   fi
   systemctl --user reset-failed "$UNIT_MANUAL" >/dev/null 2>&1 || true
   systemd-run --user --quiet --collect --unit="${UNIT_MANUAL%.service}" \
-    --description="omabackup manual backup" \
+    --description="cairn manual backup" \
     --property=Nice=10 --property=IOSchedulingClass=idle \
     --setenv=RESTIC_PROGRESS_FPS=0.5 \
     -- "$SELF" backup --manual
@@ -423,6 +499,7 @@ backup_one() {
 
   local RESTIC repo_started
   restic_args
+  retag_old_snapshots
   repo_started=$(now)
   log "backing up ${#BACKUP_PATHS[@]} folder(s) to $REPO_URL ($index of $count)"
   jq -nc --argjson started "$started" --arg id "$REPO_ID" --arg url "$REPO_URL" \
@@ -447,10 +524,10 @@ backup_one() {
           }' 2>/dev/null | atomic_write "$PROGRESS" ;;
       *'"message_type":"summary"'*)
         summary=$line ;;
-      '{"omabackup_exit":'*)
-        code=$(printf '%s' "$line" | jq -r '.omabackup_exit // 1' 2>/dev/null || echo 1) ;;
+      '{"cairn_exit":'*)
+        code=$(printf '%s' "$line" | jq -r '.cairn_exit // 1' 2>/dev/null || echo 1) ;;
     esac
-  done < <("${RESTIC[@]}" "${BACKUP_ARGS[@]}" -- "${BACKUP_PATHS[@]}"; echo "{\"omabackup_exit\":$?}")
+  done < <("${RESTIC[@]}" "${BACKUP_ARGS[@]}" -- "${BACKUP_PATHS[@]}"; echo "{\"cairn_exit\":$?}")
 
   # restic runs in a process substitution whose exit status is not visible
   # here, so the producer appends it as a final JSON line (parsed above).
@@ -460,17 +537,17 @@ backup_one() {
   case $code in
     0)
       ONE_RESULT=success ONE_MESSAGE="Backup completed" ONE_SUMMARY=$summary
-      set_repo_info true
+      set_repo_info initialised true
       ;;
     3)
       ONE_RESULT=warning ONE_MESSAGE="Backup completed, but some files could not be read (see log)" ONE_SUMMARY=$summary
-      set_repo_info true
+      set_repo_info initialised true
       notify normal "Backup completed with warnings" "$REPO_URL: some files could not be read"
       ;;
     *)
       ONE_RESULT=failed
       case $code in
-        10) ONE_MESSAGE="The repository does not exist yet. Initialise it first."; set_repo_info false ;;
+        10) ONE_MESSAGE="The repository does not exist yet. Initialise it first."; set_repo_info initialised false ;;
         11) ONE_MESSAGE="The repository is locked by another restic process." ;;
         12) ONE_MESSAGE="Wrong repository password." ;;
         130|143) ONE_MESSAGE="The backup was stopped." ;;
@@ -573,11 +650,11 @@ cmd_backup() {
     fi
   fi
 
-  # Compare with the latest omabackup snapshot from this host even when the
+  # Compare with the latest cairn snapshot from this host even when the
   # folder list changed (new dotfiles, added folders), so restic only reads
   # changed files instead of everything.
-  BACKUP_ARGS=(backup --json --tag omabackup --group-by "host,tags" --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
-  # omabackup's own working files change every run and are rebuilt anyway;
+  BACKUP_ARGS=(backup --json --tag "$TAG" --group-by "host,tags" --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
+  # cairn's own working files change every run and are rebuilt anyway;
   # the repo list ($REPOS) is the one state file worth keeping.
   local own
   for own in "$REPO_STATE" "$PROGRESS" "$LAST" "$DOTFILES" "$LEGACY_SNAPSHOTS" "$LEGACY_CHANGES_DIR"; do
@@ -729,14 +806,14 @@ cmd_repos_restore() {
   local RESTIC manifest
   restic_args
   mkdir -p -- "$RUNTIME_DIR"
-  manifest=$(mktemp -- "$RUNTIME_DIR/omabackup-repos.XXXXXX") || die "could not create a temp file"
+  manifest=$(mktemp -- "$RUNTIME_DIR/cairn-repos.XXXXXX") || die "could not create a temp file"
   REPOS_MANIFEST=$manifest
   echo "Reading the repository list from snapshot '$snapshot'…"
   local stored="$REPOS"
   if ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
     # Made under another user or state directory: look the list up by name.
     stored=$("${RESTIC[@]}" ls --json "$snapshot" 2>/dev/null \
-      | jq -r 'select(.struct_type == "node" and .type == "file" and (.path | endswith("/omabackup/repos.json"))) | .path' \
+      | jq -r --arg tag "$TAG" --arg old "$OLD_NAME" 'select(.struct_type == "node" and .type == "file" and (.path | endswith("/\($tag)/repos.json") or endswith("/\($old)/repos.json"))) | .path' \
       | head -n1)
     if [[ -z $stored ]] || ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
       die "snapshot '$snapshot' has no repository list (it was made before this feature, or with it turned off)"
@@ -914,7 +991,7 @@ forget_old() {
   done
   ((${#keep[@]} > 0)) || { log "retention disabled; keeping every snapshot"; return 0; }
   log "applying retention: ${keep[*]}"
-  "${RESTIC[@]}" forget --tag omabackup --group-by host,tags --prune "${keep[@]}" >&2 \
+  "${RESTIC[@]}" forget "${TAG_FILTER[@]}" --group-by host,tags --prune "${keep[@]}" >&2 \
     || log "retention cleanup failed (snapshots kept)"
 }
 
@@ -938,12 +1015,12 @@ refresh_snapshots_one() {
     return 1
   fi
   restic_args
-  raw=$("${RESTIC[@]}" snapshots --json --tag omabackup 2>&1) || code=$?
+  raw=$("${RESTIC[@]}" snapshots --json "${TAG_FILTER[@]}" 2>&1) || code=$?
   if ((code == 0)); then
-    set_repo_info true
+    set_repo_info initialised true
     size=$("${RESTIC[@]}" stats --mode raw-data --json 2>/dev/null | jq -r '.total_size // 0' 2>/dev/null || echo 0)
   else
-    ((code == 10)) && set_repo_info false
+    ((code == 10)) && set_repo_info initialised false
     error=$(printf '%s' "$raw" | tail -n 1 | cut -c1-300)
     ((code == 10)) && error="not initialised"
     raw='[]'
@@ -987,7 +1064,7 @@ cmd_snapshots_refresh() {
 # from the same host (empty when $1 is the first). Needs RESTIC set.
 resolve_snapshot_pair() {
   local want=$1 raw line
-  raw=$("${RESTIC[@]}" snapshots --json --tag omabackup 2>/dev/null) || die "could not read the snapshot list"
+  raw=$("${RESTIC[@]}" snapshots --json "${TAG_FILTER[@]}" 2>/dev/null) || die "could not read the snapshot list"
   line=$(printf '%s' "$raw" | jq -r --arg want "$want" '
     sort_by(.time) as $s
     | (if $want == "latest" then ($s | length) - 1
@@ -1110,17 +1187,17 @@ cmd_restore() {
   ensure_config
   select_repo
   local target
-  target="$HOME/omabackup-restore/${id:0:8}-$(date +%Y%m%d-%H%M%S)"
+  target="$HOME/cairn-restore/${id:0:8}-$(date +%Y%m%d-%H%M%S)"
   systemctl --user reset-failed "$UNIT_RESTORE" >/dev/null 2>&1 || true
   systemd-run --user --quiet --collect --unit="${UNIT_RESTORE%.service}" \
-    --description="omabackup restore" -- "$SELF" --repo "$REPO_ID" restore-run "$id" "$target"
+    --description="cairn restore" -- "$SELF" --repo "$REPO_ID" restore-run "$id" "$target"
   printf '%s\n' "$target"
 }
 
 cmd_restore_run() {
   local id=${1:-} target=${2:-}
   [[ $id =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id"
-  [[ $target == "$HOME/omabackup-restore/"* ]] || die "invalid restore target"
+  [[ $target == "$HOME/cairn-restore/"* ]] || die "invalid restore target"
   ensure_config
   local RESTIC
   restic_args
@@ -1156,7 +1233,7 @@ cmd_log() {
 cmd_open_log() {
   local -a units
   mapfile -t units < <(journal_units)
-  exec xdg-terminal-exec --app-id=omabackup.log -- journalctl --user -f -n 200 -o short-iso "${units[@]}"
+  exec xdg-terminal-exec --app-id=cairn.log -- journalctl --user -f -n 200 -o short-iso "${units[@]}"
 }
 
 on_calendar() {
@@ -1169,8 +1246,8 @@ on_calendar() {
   esac
 }
 
-cmd_schedule_apply() {
-  ensure_config
+# Write and start the systemd timer for the configured schedule (or stop it).
+write_schedule() {
   local frequency calendar
   frequency=$(cfg '.schedule.frequency')
   if [[ $frequency == off ]]; then
@@ -1178,12 +1255,12 @@ cmd_schedule_apply() {
     return 0
   fi
   calendar=$(on_calendar)
-  [[ -n $calendar ]] || die "could not build the schedule"
+  [[ -n $calendar ]] || { log "could not build the schedule"; return 1; }
   mkdir -p -- "$UNIT_DIR"
-  atomic_write "$UNIT_DIR/$UNIT_SCHEDULED" <<UNIT || die "could not write $UNIT_SCHEDULED"
-# Managed by the io.github.dahorg.omabackup Omarchy plugin.
+  atomic_write "$UNIT_DIR/$UNIT_SCHEDULED" <<UNIT || { log "could not write $UNIT_SCHEDULED"; return 1; }
+# Managed by the io.github.dahorg.cairn Omarchy plugin.
 [Unit]
-Description=omabackup scheduled restic backup
+Description=cairn scheduled restic backup
 
 [Service]
 Type=oneshot
@@ -1192,10 +1269,10 @@ Nice=10
 IOSchedulingClass=idle
 Environment=RESTIC_PROGRESS_FPS=0.5
 UNIT
-  atomic_write "$UNIT_DIR/$UNIT_TIMER" <<UNIT || die "could not write $UNIT_TIMER"
-# Managed by the io.github.dahorg.omabackup Omarchy plugin.
+  atomic_write "$UNIT_DIR/$UNIT_TIMER" <<UNIT || { log "could not write $UNIT_TIMER"; return 1; }
+# Managed by the io.github.dahorg.cairn Omarchy plugin.
 [Unit]
-Description=omabackup backup schedule
+Description=cairn backup schedule
 
 [Timer]
 OnCalendar=$calendar
@@ -1205,17 +1282,19 @@ RandomizedDelaySec=120
 [Install]
 WantedBy=timers.target
 UNIT
-  systemctl --user daemon-reload || die "systemctl daemon-reload failed"
-  systemctl --user enable "$UNIT_TIMER" >/dev/null 2>&1 || die "could not enable $UNIT_TIMER"
-  systemctl --user restart "$UNIT_TIMER" || die "could not start $UNIT_TIMER"
+  systemctl --user daemon-reload || { log "systemctl daemon-reload failed"; return 1; }
+  systemctl --user enable "$UNIT_TIMER" >/dev/null 2>&1 || { log "could not enable $UNIT_TIMER"; return 1; }
+  systemctl --user restart "$UNIT_TIMER" || { log "could not start $UNIT_TIMER"; return 1; }
 }
+
+cmd_schedule_apply() { ensure_config; write_schedule || exit 1; }
 
 cmd_uninstall() {
   systemctl --user disable --now "$UNIT_TIMER" >/dev/null 2>&1 || true
   cmd_stop
   rm -f -- "$UNIT_DIR/$UNIT_TIMER" "$UNIT_DIR/$UNIT_SCHEDULED"
   systemctl --user daemon-reload || true
-  echo "Removed the omabackup timer. Config ($CONFIG_DIR), state ($STATE_DIR) and your repository were left in place."
+  echo "Removed the cairn timer. Config ($CONFIG_DIR), state ($STATE_DIR) and your repository were left in place."
 }
 
 # One status entry per configured repository: its password, disk, whether
@@ -1235,7 +1314,7 @@ repositories_status() {
       --slurpfile snapshots <(cat "$dir/snapshots.json" 2>/dev/null || echo null) '
       {
         id: $id, url: $url, enabled: $enabled, local: ($url | startswith("/")),
-        passwordSet: ($source != ""), passwordSource: ($source | sub("^legacy-"; "")),
+        passwordSet: ($source != ""), passwordSource: ($source | sub("^(legacy|old)-"; "")),
         diskMissing: $missing,
         initialised: (if $info[0] == null then null else $info[0].initialised end), checkedAt: ($info[0].checkedAt // 0),
         last: $last[0], snapshots: $snapshots[0]
@@ -1312,11 +1391,11 @@ main() {
     changes-text) cmd_changes_text "$@" ;;
     changes-terminal)
       valid_snapshot_arg "${1:-latest}" || die "invalid snapshot id"
-      exec xdg-terminal-exec --app-id=omabackup.changes -- "$SELF" "${repo_opt[@]}" changes-text "${1:-latest}" ;;
+      exec xdg-terminal-exec --app-id=cairn.changes -- "$SELF" "${repo_opt[@]}" changes-text "${1:-latest}" ;;
     repos-scan) cmd_repos_scan ;;
     dotfiles-scan) cmd_dotfiles_scan ;;
     repos-restore) cmd_repos_restore "$@" ;;
-    repos-restore-terminal) exec xdg-terminal-exec --app-id=omabackup.repos -- "$SELF" "${repo_opt[@]}" repos-restore --pause "$@" ;;
+    repos-restore-terminal) exec xdg-terminal-exec --app-id=cairn.repos -- "$SELF" "${repo_opt[@]}" repos-restore --pause "$@" ;;
     pick-folder) cmd_pick_folder ;;
     log) cmd_log "$@" ;;
     open-log) cmd_open_log ;;

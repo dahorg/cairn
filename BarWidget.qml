@@ -5,17 +5,17 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
 
-// Bar icon for the omabackup plugin. Owns the status poll and the helper
+// Bar icon for the cairn plugin. Owns the status poll and the helper
 // runner; the panel reads `status` from here and calls `runHelper()`.
 Ui.BarWidget {
   id: root
-  moduleName: "io.github.dahorg.omabackup"
+  moduleName: "io.github.dahorg.cairn"
 
   property var status: ({})
   property bool statusLoaded: false
   property string statusError: ""
 
-  readonly property string helper: localPath(Qt.resolvedUrl("bin/omabackup"))
+  readonly property string helper: localPath(Qt.resolvedUrl("bin/cairn"))
   readonly property bool running: status.running === true
   readonly property bool restoring: status.restoring === true
   readonly property var last: status.last || null
@@ -145,7 +145,7 @@ Ui.BarWidget {
       else if (mouseButton === Qt.MiddleButton && !root.running) root.runHelper(["start"], null, function() { root.refresh() })
     }
 
-    BackupIcon {
+    CairnIcon {
       anchors.centerIn: parent
       size: Style.bar.iconCanvas
       busy: root.running || root.restoring

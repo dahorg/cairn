@@ -5,12 +5,12 @@ import qs.Commons as Commons
 import qs.Ui as Ui
 
 // Backup panel: status, manual jobs, snapshots, folders, schedule and
-// repository settings. All work is delegated to bin/omabackup through the
+// repository settings. All work is delegated to bin/cairn through the
 // host widget's runHelper(); edits are kept in `draft` until saved.
 Ui.Panel {
   id: root
-  moduleName: "io.github.dahorg.omabackup"
-  ipcTarget: "io.github.dahorg.omabackup"
+  moduleName: "io.github.dahorg.cairn"
+  ipcTarget: "io.github.dahorg.cairn"
   manageIpc: false
 
   property var anchorItem: null
@@ -65,7 +65,7 @@ Ui.Panel {
   readonly property var dotfilesFlagged: dotfileItems.filter(function(item) {
     return item.effective === "large" || item.effective === "slow"
   })
-  // Per-snapshot change lists from `omabackup changes`, keyed by short id:
+  // Per-snapshot change lists from `cairn changes`, keyed by short id:
   // { loading: true } | { error: "…" } | the helper's JSON.
   property var changes: ({})
   property string changesOpen: ""
@@ -237,7 +237,7 @@ Ui.Panel {
         try { result = JSON.parse(String(out)) } catch (error) { result = null }
       }
       if (!result) {
-        var reason = String(err || "").trim().replace(/^omabackup: /, "")
+        var reason = String(err || "").trim().replace(/^cairn: /, "")
         result = { error: reason !== "" ? reason : strings.t("changes.failed") }
       }
       root.setChanges(key, result)
@@ -589,7 +589,7 @@ Ui.Panel {
             width: parent.width
             height: Math.max(titleColumn.implicitHeight, primaryButton.implicitHeight)
 
-            BackupIcon {
+            CairnIcon {
               id: heroGlyph
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
@@ -1873,9 +1873,10 @@ Ui.Panel {
 
             Hint {
               width: parent.width
-              text: root.status.resticInstalled === true
-                ? strings.t("repo.resticVersion").arg(String(root.status.resticVersion || ""))
-                : strings.t("repo.resticMissing")
+              text: strings.t("repo.pluginVersion").arg(String(root.status.version || "?")) + "  \u00b7  "
+                + (root.status.resticInstalled === true
+                  ? strings.t("repo.resticVersion").arg(String(root.status.resticVersion || ""))
+                  : strings.t("repo.resticMissing"))
             }
           }
 
