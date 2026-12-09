@@ -8,6 +8,15 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
+## 2.1.0 (2026-12-09)
+
+### Changed
+
+- The Git repositories list under Folders is now collapsed by default. The
+  summary line (how many repositories, how many need attention) and "Clone
+  missing repos…" stay visible; the chevron next to the refresh button, or a
+  click on the heading, shows the list.
+
 ## 2.0.0 (2026-12-09)
 
 omabackup is now **Cairn**. The plugin id is `io.github.dahorg.cairn` and the
