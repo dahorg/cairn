@@ -51,6 +51,7 @@ Ui.Panel {
   readonly property var repos: status.repos || ({})
   readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
   property bool showAllRepos: false
+  property bool reposExpanded: false
   property bool showAllDotfiles: false
   readonly property var dotfilesScan: status.dotfiles || null
   readonly property var dotfilesCfg: cfg.dotfiles || ({})
@@ -1406,6 +1407,28 @@ Ui.Panel {
                 text: strings.t("repos.title")
               }
 
+              MouseArea {
+                anchors.left: parent.left
+                anchors.right: reposExpand.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                enabled: root.repoItems.length > 0
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.reposExpanded = !root.reposExpanded
+              }
+
+              Ui.PanelActionButton {
+                id: reposExpand
+                anchors.right: scanButton.left
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.repoItems.length > 0
+                iconText: String.fromCodePoint(root.reposExpanded ? 0xF0143 : 0xF0140) // chevron up / down
+                tooltipText: root.reposExpanded ? strings.t("repos.collapse") : strings.t("repos.expand")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                onClicked: root.reposExpanded = !root.reposExpanded
+              }
+
               Ui.PanelActionButton {
                 id: scanButton
                 anchors.right: parent.right
@@ -1434,7 +1457,7 @@ Ui.Panel {
             }
 
             Repeater {
-              model: root.options.repoManifest === true
+              model: root.options.repoManifest === true && root.reposExpanded
                 ? (root.showAllRepos ? root.repoItems : root.repoItems.filter(function(r) {
                     return r.dirty || Number(r.unpushed) > 0 || Number(r.stashes) > 0 || !r.url || r.kind !== "repo"
                   }))
@@ -1469,6 +1492,7 @@ Ui.Panel {
               spacing: Style.space(6)
 
               Ui.Button {
+                visible: root.reposExpanded
                 text: root.showAllRepos ? strings.t("repos.showAttention") : strings.t("repos.showAll")
                 foreground: root.fg
                 accent: root.accent
@@ -1489,7 +1513,7 @@ Ui.Panel {
             }
 
             Hint {
-              visible: root.options.repoManifest === true && root.repoItems.length > 0
+              visible: root.options.repoManifest === true && root.reposExpanded && root.repoItems.length > 0
               width: parent.width
               text: strings.t("repos.hint")
             }

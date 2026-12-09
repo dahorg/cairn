@@ -159,6 +159,8 @@
   "options.repoManifestHint": "Records each repo's remote and branch with every backup, so they can be cloned again on a new machine.",
   "repos.title": "Git repositories",
   "repos.scan": "Scan the folders for git repositories",
+  "repos.expand": "Show the repository list",
+  "repos.collapse": "Hide the repository list",
   "repos.notScanned": "Not scanned yet. The list is refreshed before every backup.",
   "repos.summary": {
     "one": "%1 repository found",
