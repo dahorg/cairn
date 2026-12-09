@@ -25,6 +25,10 @@
 #   cairn changes-text [id]  The same as a full text list in a pager (used by the panel)
 #   cairn repos-scan         List git repos in the backed-up folders (JSON)
 #   cairn dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
+#   cairn software-scan      List installed packages, flatpaks, enabled units and groups (JSON)
+#   cairn software-restore [snapshot] [--host <name>] [--dry-run]
+#                                Install what a backup's software list has and this
+#                                machine lacks, asking first (interactive, in a terminal)
 #   cairn repos-restore [snapshot] [--dry-run]
 #                                Clone repos from a backup's repo list that are
 #                                missing on disk (interactive, run in a terminal)
@@ -54,6 +58,7 @@ readonly LAST="$STATE_DIR/last.json"
 readonly PROGRESS="$STATE_DIR/progress.json"
 readonly REPOS="$STATE_DIR/repos.json"
 readonly DOTFILES="$STATE_DIR/dotfiles.json"
+readonly SOFTWARE="$STATE_DIR/software.json"
 # Per-repository state: $REPO_STATE/<id>/{last,snapshots,info}.json and changes/.
 readonly REPO_STATE="$STATE_DIR/repositories"
 readonly LEGACY_SNAPSHOTS="$STATE_DIR/snapshots.json"
@@ -104,7 +109,7 @@ default_config() {
   "excludes": ["~/.cache", "**/node_modules", "**/.venv", "**/target", "*.tmp"],
   "schedule": { "frequency": "off", "time": "02:00", "weekday": "Mon" },
   "retention": { "keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6 },
-  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true },
+  "options": { "oneFileSystem": true, "skipOnBattery": false, "notify": true, "repoManifest": true, "softwareList": true },
   "dotfiles": { "enabled": false, "maxSizeMB": 500, "include": [], "skip": [] }
 }
 JSON
@@ -238,7 +243,8 @@ normalize_config() {
         },
         options: {
           oneFileSystem: $c.options.oneFileSystem, skipOnBattery: $c.options.skipOnBattery,
-          notify: $c.options.notify, repoManifest: $c.options.repoManifest
+          notify: $c.options.notify, repoManifest: $c.options.repoManifest,
+          softwareList: $c.options.softwareList
         },
         dotfiles: {
           enabled: $c.dotfiles.enabled, maxSizeMB: $c.dotfiles.maxSizeMB,
@@ -293,7 +299,7 @@ select_repo() {
     [[ -n $line ]] || die "unknown repository: $want"
     REPO_ID=$want REPO_URL=$line
   else
-    line=$(jq -r '(.repositories | map(select(.enabled)) + .repositories) | first // empty | "\(.id)\t\(.url)"' "$CONFIG")
+    line=$(jq -r '.repositories | (map(select(.enabled)) + .) | first // empty | "\(.id)\t\(.url)"' "$CONFIG")
     [[ -n $line ]] || die "no repository configured"
     IFS=$'\t' read -r REPO_ID REPO_URL <<<"$line"
   fi
@@ -649,13 +655,21 @@ cmd_backup() {
       log "could not build the repository list; continuing without it"
     fi
   fi
+  if [[ $(cfg '.options.softwareList') == true ]]; then
+    if cmd_software_scan >/dev/null; then
+      BACKUP_PATHS+=("$SOFTWARE")
+      log "software list: $(jq -r '"\(.counts.native) packages, \(.counts.foreign) from the AUR, \(.counts.flatpaks) flatpaks"' "$SOFTWARE")"
+    else
+      log "could not build the software list; continuing without it"
+    fi
+  fi
 
   # Compare with the latest cairn snapshot from this host even when the
   # folder list changed (new dotfiles, added folders), so restic only reads
   # changed files instead of everything.
   BACKUP_ARGS=(backup --json --tag "$TAG" --group-by "host,tags" --exclude-caches --exclude-if-present .nobackup "${excludes[@]}")
   # cairn's own working files change every run and are rebuilt anyway;
-  # the repo list ($REPOS) is the one state file worth keeping.
+  # the repo list ($REPOS) and software list ($SOFTWARE) are worth keeping.
   local own
   for own in "$REPO_STATE" "$PROGRESS" "$LAST" "$DOTFILES" "$LEGACY_SNAPSHOTS" "$LEGACY_CHANGES_DIR"; do
     BACKUP_ARGS+=(--exclude "$own")
@@ -809,16 +823,8 @@ cmd_repos_restore() {
   manifest=$(mktemp -- "$RUNTIME_DIR/cairn-repos.XXXXXX") || die "could not create a temp file"
   REPOS_MANIFEST=$manifest
   echo "Reading the repository list from snapshot '$snapshot'…"
-  local stored="$REPOS"
-  if ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
-    # Made under another user or state directory: look the list up by name.
-    stored=$("${RESTIC[@]}" ls --json "$snapshot" 2>/dev/null \
-      | jq -r --arg tag "$TAG" --arg old "$OLD_NAME" 'select(.struct_type == "node" and .type == "file" and (.path | endswith("/\($tag)/repos.json") or endswith("/\($old)/repos.json"))) | .path' \
-      | head -n1)
-    if [[ -z $stored ]] || ! "${RESTIC[@]}" dump "$snapshot" "$stored" >"$manifest" 2>/dev/null; then
-      die "snapshot '$snapshot' has no repository list (it was made before this feature, or with it turned off)"
-    fi
-  fi
+  dump_state_file "$snapshot" repos.json "$manifest" \
+    || die "snapshot '$snapshot' has no repository list (it was made before this feature, or with it turned off)"
   jq -e '.items | type == "array"' "$manifest" >/dev/null 2>&1 || die "the repository list in the snapshot is unreadable"
 
   local -a todo=()
@@ -858,6 +864,333 @@ cmd_repos_restore() {
   echo
   echo "Done: $ok cloned, $failed failed. Uncommitted work and git-ignored files (.env and similar) are in the snapshot itself; use Restore in the panel to get them."
   notify normal "Repositories cloned" "$ok cloned, $failed failed"
+}
+
+# dump_state_file <snapshot> <name> <out>
+#   Copy one of cairn's state files (repos.json, software.json) out of a
+#   snapshot. A snapshot made under another user or state directory has it
+#   elsewhere, so look it up by name when the usual path is not there.
+#   Needs RESTIC (restic_args).
+dump_state_file() {
+  local snapshot=$1 name=$2 out=$3 stored
+  "${RESTIC[@]}" dump "$snapshot" "$STATE_DIR/$name" >"$out" 2>/dev/null && return 0
+  stored=$("${RESTIC[@]}" ls --json "$snapshot" 2>/dev/null \
+    | jq -r --arg tag "$TAG" --arg old "$OLD_NAME" --arg name "$name" '
+        select(.struct_type == "node" and .type == "file"
+               and (.path | endswith("/\($tag)/\($name)") or endswith("/\($old)/\($name)"))) | .path' \
+    | head -n1)
+  [[ -n $stored ]] && "${RESTIC[@]}" dump "$snapshot" "$stored" >"$out" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- software --
+
+# Names read back from a snapshot reach pacman, yay, flatpak, systemctl and
+# usermod, so each kind has to match a strict pattern first.
+readonly PKG_RE='^[a-z0-9@_+][a-z0-9@._+-]{0,127}$'
+readonly FLATPAK_RE='^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$'
+readonly UNIT_RE='^[A-Za-z0-9_][A-Za-z0-9@._:\\-]{0,200}\.(service|timer|socket|path)$'
+readonly GROUP_RE='^[a-z_][a-z0-9_-]{0,31}$'
+readonly NAME_RE='^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$'        # theme and font names
+readonly PLUGIN_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+readonly PLUGIN_URL_RE='^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+$'
+readonly OMARCHY_PLUGINS="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins"
+
+json_lines() { jq -Rsc 'split("\n") | map(select(length > 0)) | unique'; }
+
+# Enabled units, without templates (getty@.service) and without cairn's own
+# timer, which the schedule setting manages.
+enabled_units() { # enabled_units [--user]
+  systemctl "$@" list-unit-files --state=enabled --no-legend --no-pager \
+    --type=service,timer,socket,path 2>/dev/null \
+    | awk '{print $1}' | grep -v '@\.' | grep -Ev "^($TAG|$OLD_NAME)([.-])" || true
+}
+
+# Omarchy's own setup: version, release channel, theme, font, and the
+# third-party shell plugins with the git URL each was added from.
+omarchy_info() {
+  if ! command -v omarchy >/dev/null 2>&1; then echo null; return 0; fi
+  local version channel theme font enabled='[]' dir id url plugins=()
+  version=$(timeout 10 omarchy version 2>/dev/null | head -n1)
+  channel=$(timeout 10 omarchy channel current 2>/dev/null | head -n1)
+  theme=$(head -n1 "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)
+  font=$(timeout 10 omarchy font current 2>/dev/null | head -n1)
+  enabled=$(timeout 20 omarchy plugin list --json 2>/dev/null | jq -c '[.[] | select(.enabled) | .id]' 2>/dev/null) || enabled='[]'
+  [[ -n $enabled ]] || enabled='[]'
+  for dir in "$OMARCHY_PLUGINS"/*/; do
+    [[ -d $dir ]] || continue
+    id=$(basename -- "$dir")
+    url=$(sanitize_url "$(g "$dir" remote get-url origin 2>/dev/null || true)")
+    plugins+=("$(jq -nc --arg id "$id" --arg url "$url" '{id: $id, url: $url}')")
+  done
+  jq -nc --arg version "$version" --arg channel "$channel" --arg theme "$theme" --arg font "$font" \
+    --argjson enabled "$enabled" --argjson plugins "$(printf '%s\n' "${plugins[@]}" | jq -sc '.')" '
+    {version: $version, channel: $channel, theme: $theme, font: $font,
+     plugins: ($plugins | map(. + {enabled: (.id as $i | $enabled | index($i) != null)}))}'
+}
+
+cmd_software_scan() {
+  ensure_config
+  command -v pacman >/dev/null 2>&1 || die "pacman is not installed"
+  mkdir -p -- "$STATE_DIR"
+  local native foreign flatpaks='[]' system user groups omarchy
+  native=$(pacman -Qqen 2>/dev/null | json_lines)
+  foreign=$(pacman -Qqem 2>/dev/null | json_lines)
+  if command -v flatpak >/dev/null 2>&1; then
+    flatpaks=$(flatpak list --app --columns=application 2>/dev/null | json_lines)
+  fi
+  system=$(enabled_units | json_lines)
+  user=$(enabled_units --user | json_lines)
+  groups=$(id -nG | tr ' ' '\n' | grep -vx -- "$(id -un)" | json_lines)
+  omarchy=$(omarchy_info)
+  jq -nc --argjson now "$(now)" --arg host "$(uname -n)" --argjson omarchy "$omarchy" \
+    --argjson native "$native" --argjson foreign "$foreign" --argjson flatpaks "$flatpaks" \
+    --argjson system "$system" --argjson user "$user" --argjson groups "$groups" '
+    {
+      scannedAt: $now, host: $host, omarchy: $omarchy,
+      packages: {native: $native, foreign: $foreign}, flatpaks: $flatpaks,
+      units: {system: $system, user: $user}, groups: $groups,
+      counts: {
+        native: ($native | length), foreign: ($foreign | length), flatpaks: ($flatpaks | length),
+        units: (($system | length) + ($user | length)), groups: ($groups | length),
+        plugins: ($omarchy.plugins // [] | length)
+      }
+    }' | atomic_write "$SOFTWARE"
+  cat "$SOFTWARE"
+}
+
+software_restore_cleanup() {
+  [[ -n ${SOFTWARE_LIST:-} ]] && rm -f -- "$SOFTWARE_LIST"
+  if [[ ${SOFTWARE_PAUSE:-0} == 1 ]]; then echo; read -r -p "Press Enter to close. " _; fi
+}
+
+# wanted <jq path> <pattern>: the names at that path of the snapshot's list
+# that match the pattern, sorted. Names that don't match are reported.
+wanted() {
+  local name
+  while IFS= read -r name; do
+    if [[ $name =~ $2 ]]; then printf '%s\n' "$name"; else echo "  ignored invalid name in the list: ${name:0:80}" >&2; fi
+  done < <(jq -r "$1 // [] | .[] | strings" "$SOFTWARE_LIST") | sort -u
+}
+
+# missing <wanted> <have>: lines of the first list that are not in the second.
+missing() { comm -23 <(printf '%s\n' "$1" | sed '/^$/d' | sort -u) <(printf '%s\n' "$2" | sed '/^$/d' | sort -u); }
+
+ask() { # ask <question>: true when the answer starts with y
+  local answer
+  [[ $SOFTWARE_DRY_RUN == true ]] && return 1
+  echo
+  read -r -p "$1 [y/N] " answer
+  [[ $answer == [yY]* ]]
+}
+
+show_list() { # show_list <title> <lines>
+  local -a items
+  mapfile -t items < <(printf '%s\n' "$2" | sed '/^$/d')
+  ((${#items[@]} > 0)) || return 1
+  echo
+  echo "$1 (${#items[@]}):"
+  printf '%s\n' "${items[@]}" | column -c "${COLUMNS:-100}" | sed 's/^/  /'
+}
+
+# Pick the snapshot to read the list from: with several hosts in the
+# repository, ask which machine to copy (the newest first).
+choose_software_snapshot() { # sets SOFTWARE_SNAPSHOT
+  local host=$1 rows choice
+  rows=$("${RESTIC[@]}" snapshots --json "${TAG_FILTER[@]}" 2>/dev/null \
+    | jq -r 'group_by(.hostname) | map(max_by(.time)) | sort_by(.time) | reverse | .[]
+             | [.hostname, .id, .short_id, (.time | .[0:16] | sub("T"; " "))] | @tsv') \
+    || die "could not list the snapshots"
+  [[ -n $rows ]] || die "the repository has no snapshots"
+  if [[ -n $host ]]; then
+    rows=$(awk -F'\t' -v h="$host" '$1 == h' <<<"$rows")
+    [[ -n $rows ]] || die "no snapshots from host '$host'"
+  fi
+  local -a rowlist
+  mapfile -t rowlist <<<"$rows"
+  if ((${#rowlist[@]} > 1)); then
+    echo "Snapshots in this repository come from ${#rowlist[@]} machines:"
+    local i h short when
+    for i in "${!rowlist[@]}"; do
+      IFS=$'\t' read -r h _ short when <<<"${rowlist[$i]}"
+      printf '  %d) %s  (latest %s, %s)%s\n' "$((i + 1))" "$h" "$short" "$when" "$([[ $h == "$(uname -n)" ]] && echo "  this machine")"
+    done
+    read -r -p "Copy the software of which machine? [1] " choice
+    [[ -z $choice ]] && choice=1
+    if ! [[ $choice =~ ^[0-9]+$ ]] || ((choice < 1 || choice > ${#rowlist[@]})); then die "no such choice"; fi
+    rowlist=("${rowlist[$((choice - 1))]}")
+  fi
+  IFS=$'\t' read -r _ SOFTWARE_SNAPSHOT _ _ <<<"${rowlist[0]}"
+}
+
+software_restore_omarchy() {
+  command -v omarchy >/dev/null 2>&1 || return 0
+  jq -e '.omarchy | type == "object"' "$SOFTWARE_LIST" >/dev/null 2>&1 || return 0
+  local channel theme font here line id url
+  channel=$(jq -r '.omarchy.channel // ""' "$SOFTWARE_LIST")
+  if [[ $channel =~ ^(stable|rc|edge|dev)$ ]]; then
+    here=$(timeout 10 omarchy channel current 2>/dev/null | head -n1)
+    if [[ -n $here && $here != "$channel" ]]; then
+      echo; echo "Omarchy release channel: $channel there, $here here."
+      if ask "Switch this machine to '$channel'?"; then omarchy channel set "$channel" && done_any=true; fi
+    fi
+  fi
+
+  local -a add=()
+  while IFS=$'\t' read -r id url; do
+    [[ $id =~ $PLUGIN_ID_RE && -n $url ]] || continue
+    [[ -e $OMARCHY_PLUGINS/$id ]] && continue
+    if [[ $url =~ $PLUGIN_URL_RE ]]; then add+=("$id"$'\t'"$url"); else echo "  skip plugin $id (unsupported URL)"; fi
+  done < <(jq -r '.omarchy.plugins // [] | .[] | [.id, .url] | @tsv' "$SOFTWARE_LIST")
+  if show_list "Omarchy shell plugins" "$(printf '%s\n' "${add[@]}" | sed 's/\t/  /')"; then
+    if ask "Add them with 'omarchy plugin add --enable'? Plugins run inside the shell; only add ones you trust."; then
+      for line in "${add[@]}"; do
+        IFS=$'\t' read -r id url <<<"$line"
+        echo; echo "==> $id"
+        omarchy plugin add "$url" --enable --yes && done_any=true
+      done
+    fi
+  fi
+
+  font=$(jq -r '.omarchy.font // ""' "$SOFTWARE_LIST")
+  if [[ $font =~ $NAME_RE ]]; then
+    here=$(timeout 10 omarchy font current 2>/dev/null | head -n1)
+    if [[ $here != "$font" ]] && omarchy font list 2>/dev/null | grep -qxF -- "$font"; then
+      echo; echo "Font: $font there, ${here:-none} here."
+      if ask "Switch to '$font'?"; then omarchy font set "$font" && done_any=true; fi
+    fi
+  fi
+
+  theme=$(jq -r '.omarchy.theme // ""' "$SOFTWARE_LIST")
+  if [[ $theme =~ $NAME_RE ]]; then
+    here=$(head -n1 "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)
+    if [[ $here != "$theme" ]]; then
+      echo; echo "Theme: $theme there, ${here:-none} here."
+      if ask "Switch to '$theme'? (Custom themes come back when the files are restored.)"; then
+        omarchy theme set "$theme" && done_any=true
+      fi
+    fi
+  fi
+}
+
+cmd_software_restore() {
+  local snapshot="" host="" arg
+  SOFTWARE_PAUSE=0 SOFTWARE_LIST="" SOFTWARE_DRY_RUN=false
+  trap software_restore_cleanup EXIT
+  while (($# > 0)); do
+    arg=$1; shift
+    case $arg in
+      --pause) SOFTWARE_PAUSE=1 ;;
+      --dry-run) SOFTWARE_DRY_RUN=true ;;
+      --host)
+        host=${1:-}; shift || true
+        [[ $host =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid host name" ;;
+      latest) snapshot=latest ;;
+      *) [[ $arg =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id: $arg"; snapshot=$arg ;;
+    esac
+  done
+  ensure_config
+  have_restic || die "restic is not installed"
+  command -v pacman >/dev/null 2>&1 || die "pacman is not installed"
+  local RESTIC SOFTWARE_SNAPSHOT=""
+  restic_args
+  if [[ -z $snapshot ]]; then choose_software_snapshot "$host"; snapshot=$SOFTWARE_SNAPSHOT; fi
+  mkdir -p -- "$RUNTIME_DIR"
+  SOFTWARE_LIST=$(mktemp -- "$RUNTIME_DIR/cairn-software.XXXXXX") || die "could not create a temp file"
+  echo "Reading the software list from snapshot ${snapshot:0:8}…"
+  dump_state_file "$snapshot" software.json "$SOFTWARE_LIST" \
+    || die "snapshot ${snapshot:0:8} has no software list (it was made before Cairn 2.2.0, or with the option turned off)"
+  jq -e '(.packages.native | type) == "array"' "$SOFTWARE_LIST" >/dev/null 2>&1 || die "the software list in the snapshot is unreadable"
+  echo "Made on $(jq -r '.host // "?"' "$SOFTWARE_LIST")$(jq -r 'if (.omarchy.version // "") != "" then " (Omarchy \(.omarchy.version))" else "" end' "$SOFTWARE_LIST"), $(date -d "@$(jq -r '.scannedAt // 0' "$SOFTWARE_LIST")" '+%Y-%m-%d %H:%M')."
+
+  local installed sync native foreign moved unavailable list
+  local -a pkgs
+  installed=$(pacman -Qq 2>/dev/null)
+  sync=$(pacman -Slq 2>/dev/null)
+  native=$(missing "$(wanted .packages.native "$PKG_RE")" "$installed")
+  foreign=$(missing "$(wanted .packages.foreign "$PKG_RE")" "$installed")
+  # Built from the AUR there, but in the official repositories now.
+  moved=$(comm -12 <(printf '%s\n' "$foreign" | sed '/^$/d' | sort -u) <(printf '%s\n' "$sync" | sort -u))
+  foreign=$(missing "$foreign" "$moved")
+  list=$(printf '%s\n%s\n' "$native" "$moved" | sed '/^$/d' | sort -u)
+  unavailable=$(missing "$list" "$sync")
+  list=$(missing "$list" "$unavailable")
+  local done_any=false
+
+  # 1. Official repositories.
+  if show_list "Packages to install from the official repositories" "$list"; then
+    mapfile -t pkgs <<<"$list"
+    if ask "Install them with 'sudo pacman -S --needed'?"; then
+      sudo pacman -S --needed -- "${pkgs[@]}" && done_any=true
+    fi
+  fi
+  show_list "No longer in the repositories (skipped)" "$unavailable" || true
+
+  # 2. AUR.
+  if show_list "Packages from the AUR or elsewhere" "$foreign"; then
+    mapfile -t pkgs <<<"$foreign"
+    if command -v yay >/dev/null 2>&1; then
+      if ask "Build and install them with 'yay -S --needed'? Only do this for packages you trust."; then
+        yay -S --needed -- "${pkgs[@]}" && done_any=true
+      fi
+    else
+      echo "  yay is not installed; install these by hand."
+    fi
+  fi
+
+  # 3. Flatpaks.
+  local flatpaks have_flatpaks=""
+  command -v flatpak >/dev/null 2>&1 && have_flatpaks=$(flatpak list --app --columns=application 2>/dev/null)
+  flatpaks=$(missing "$(wanted .flatpaks "$FLATPAK_RE")" "$have_flatpaks")
+  if show_list "Flatpak apps" "$flatpaks"; then
+    if command -v flatpak >/dev/null 2>&1; then
+      mapfile -t pkgs <<<"$flatpaks"
+      if ask "Install them with 'flatpak install'?"; then flatpak install -- "${pkgs[@]}" && done_any=true; fi
+    else
+      echo "  flatpak is not installed; install it first ('sudo pacman -S flatpak') and run this again."
+    fi
+  fi
+
+  # 4. Omarchy: channel, shell plugins, font and theme.
+  software_restore_omarchy
+
+  # 5. Units, only those installed here (after the packages above).
+  local scope wanted_units here_units files
+  for scope in user system; do
+    local -a sc=()
+    [[ $scope == user ]] && sc=(--user)
+    here_units=$(enabled_units "${sc[@]}")
+    files=$(systemctl "${sc[@]}" list-unit-files --no-legend --no-pager 2>/dev/null | awk '{print $1}')
+    wanted_units=$(missing "$(wanted ".units.$scope" "$UNIT_RE" | grep -Ev "^($TAG|$OLD_NAME)([.-])")" "$here_units")
+    list=$(comm -12 <(printf '%s\n' "$wanted_units" | sed '/^$/d' | sort -u) <(printf '%s\n' "$files" | sort -u))
+    unavailable=$(missing "$wanted_units" "$list")
+    if show_list "${scope^} units enabled there but not here" "$list"; then
+      mapfile -t pkgs <<<"$list"
+      if [[ $scope == user ]]; then
+        if ask "Enable them with 'systemctl --user enable'?"; then systemctl --user enable -- "${pkgs[@]}" && done_any=true; fi
+      elif ask "Enable them with 'sudo systemctl enable'? Some may only fit the old hardware."; then
+        sudo systemctl enable -- "${pkgs[@]}" && done_any=true
+      fi
+    fi
+    show_list "${scope^} units not installed here (skipped)" "$unavailable" || true
+  done
+
+  # 6. Groups that exist here.
+  local groups
+  groups=$(missing "$(wanted .groups "$GROUP_RE")" "$(id -nG | tr ' ' '\n')")
+  groups=$(while IFS= read -r g; do [[ -n $g ]] && getent group "$g" >/dev/null && printf '%s\n' "$g"; done <<<"$groups")
+  if show_list "Groups" "$groups"; then
+    if ask "Add $(id -un) to them with 'sudo usermod -aG'?"; then
+      sudo usermod -aG "$(paste -sd, <<<"$groups")" -- "$(id -un)" && done_any=true
+    fi
+  fi
+
+  echo
+  if [[ $SOFTWARE_DRY_RUN == true ]]; then echo "Dry run: nothing changed."
+  elif [[ $done_any == true ]]; then
+    echo "Done. Log out and back in (or restart) for new groups and units to take effect."
+    notify normal "Software installed" "Log out and back in to finish"
+  else echo "Nothing changed."
+  fi
 }
 
 # ---------------------------------------------------------------- dotfiles --
@@ -1344,7 +1677,8 @@ cmd_status() {
     --slurpfile last <(cat "$LAST" 2>/dev/null || echo null) \
     --slurpfile progress <( ([[ $running == true ]] && cat "$PROGRESS" 2>/dev/null) || echo null) \
     --slurpfile repos <(cat "$REPOS" 2>/dev/null || echo null) \
-    --slurpfile dotfiles <(cat "$DOTFILES" 2>/dev/null || echo null) '
+    --slurpfile dotfiles <(cat "$DOTFILES" 2>/dev/null || echo null) \
+    --slurpfile software <(jq -c '{scannedAt, host, counts}' "$SOFTWARE" 2>/dev/null || echo null) '
     ($repositories | map(select(.enabled))) as $on
     | {
       version: $version,
@@ -1358,12 +1692,12 @@ cmd_status() {
       diskMissing: (($on | length) > 0 and ($on | all(.diskMissing))),
       scheduleActive: $timer, nextRun: $next,
       progress: $progress[0], last: $last[0], repositories: $repositories, repos: $repos[0],
-      dotfiles: $dotfiles[0],
+      dotfiles: $dotfiles[0], software: $software[0],
       config: $config[0]
     }'
 }
 
-usage() { sed -n '3,35p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,39p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local -a repo_opt=()
@@ -1394,6 +1728,9 @@ main() {
       exec xdg-terminal-exec --app-id=cairn.changes -- "$SELF" "${repo_opt[@]}" changes-text "${1:-latest}" ;;
     repos-scan) cmd_repos_scan ;;
     dotfiles-scan) cmd_dotfiles_scan ;;
+    software-scan) cmd_software_scan ;;
+    software-restore) cmd_software_restore "$@" ;;
+    software-restore-terminal) exec xdg-terminal-exec --app-id=cairn.software -- "$SELF" "${repo_opt[@]}" software-restore --pause "$@" ;;
     repos-restore) cmd_repos_restore "$@" ;;
     repos-restore-terminal) exec xdg-terminal-exec --app-id=cairn.repos -- "$SELF" "${repo_opt[@]}" repos-restore --pause "$@" ;;
     pick-folder) cmd_pick_folder ;;
