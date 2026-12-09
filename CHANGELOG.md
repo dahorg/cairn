@@ -8,7 +8,20 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
-## 1.1.0 (2026-12-09)
+## 2.0.0 (2026-12-09)
+
+omabackup is now **Cairn**. The plugin id is `io.github.dahorg.cairn` and the
+repository `github.com/dahorg/cairn`, so remove the old plugin and add this
+one (see the README's "Upgrading from omabackup"). Cairn moves the settings,
+state, timer and stored passwords across by itself.
+
+### Breaking
+
+- Renamed from omabackup to Cairn: plugin id, helper (`bin/cairn`), settings
+  and state folders (`~/.config/cairn`, `~/.local/state/cairn`), systemd units
+  (`cairn.timer`, `cairn.service`, `cairn-manual.service`,
+  `cairn-restore.service`), keyring entries (`service cairn`), the snapshot
+  tag (`cairn`) and the restore folder (`~/cairn-restore`).
 
 ### Added
 
@@ -16,7 +29,7 @@ publishes a GitHub release with that section as notes.
   on, one after the other. One on a disk that isn't plugged in is skipped while
   the others still run.
 - A password for each repository, stored in the keyring (or
-  `~/.config/omabackup/passwords/` without one).
+  `~/.config/cairn/passwords/` without one).
 - Repository tab: a list showing whether each repository is initialised and
   its disk connected, its snapshot count and size, and its last backup, with
   **Initialise repository** and **Check** for each.
@@ -28,6 +41,9 @@ publishes a GitHub release with that section as notes.
 
 ### Changed
 
+- A new icon: a cairn, a stack of stones.
+- Snapshots tagged `omabackup` are retagged `cairn` at each repository's next
+  backup. Only their metadata is rewritten; their short ids change.
 - The config's single `repository` is now a `repositories` list. Existing
   configs are converted on first use, and the stored password keeps working.
 - Commands that act on one repository take `--repo <id>`.

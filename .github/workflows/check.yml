@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint the helper
-        run: shellcheck bin/omabackup .github/scripts/*.sh
+        run: shellcheck bin/cairn .github/scripts/*.sh
       - name: Validate the JSON files
         run: |
           set -euo pipefail

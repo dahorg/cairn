@@ -1,12 +1,17 @@
-<p align="center"><img src="icon.svg" width="128" height="128" alt="omabackup icon"></p>
+<p align="center"><img src="icon.svg" width="128" height="128" alt="Cairn icon: a stack of stones"></p>
 
-# omabackup: restic backups from the Omarchy bar
+# Cairn: restic backups from the Omarchy bar
 
-An Omarchy shell plugin (`io.github.dahorg.omabackup`) that adds a backup icon
+An Omarchy shell plugin (`io.github.dahorg.cairn`) that adds a backup icon
 to your bar. Click it to choose folders and exclude patterns, schedule
 automatic backups, run or stop a backup by hand, and browse or restore
 snapshots. Backups use [restic](https://restic.net), so they are encrypted,
-deduplicated and incremental.
+deduplicated and incremental, and can go to several places at once.
+
+Every backup adds a stone to the pile; any of them leads you back.
+
+Cairn was called **omabackup** before 2.0.0. See
+[Upgrading from omabackup](#upgrading-from-omabackup).
 
 Requires Omarchy 4.5 or newer. It runs inside `omarchy-shell` (no second
 Quickshell process) and works on horizontal and vertical bars and with every
@@ -38,18 +43,18 @@ theme.
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/dahorg/omabackup --enable
+omarchy plugin add https://github.com/dahorg/cairn --enable
 ```
 
 Or by hand:
 
 ```bash
-git clone https://github.com/dahorg/omabackup ~/.config/omarchy/plugins/io.github.dahorg.omabackup
-omarchy plugin enable io.github.dahorg.omabackup
+git clone https://github.com/dahorg/cairn ~/.config/omarchy/plugins/io.github.dahorg.cairn
+omarchy plugin enable io.github.dahorg.cairn
 ```
 
 The icon lands in the right section of the bar. Move it with
-`omarchy bar move io.github.dahorg.omabackup --section <left|centerBegin|center|centerEnd|tray|right>`.
+`omarchy bar move io.github.dahorg.cairn --section <left|centerBegin|center|centerEnd|tray|right>`.
 
 ## First-time setup
 
@@ -62,7 +67,7 @@ Click the icon. The **Overview** tab shows a checklist until everything is in pl
    `rest:https://host/repo`. Click **Save**.
 3. In the repository's card, enter a **password** and click **Save password**.
    Each repository has its own, stored in your keyring (`secret-tool`). If no
-   keyring is available, it goes in `~/.config/omabackup/passwords/` with mode
+   keyring is available, it goes in `~/.config/cairn/passwords/` with mode
    600. **If you lose this password, the backups cannot be read.**
 4. Click **Initialise repository**. Skip this if the location already holds a
    restic repository; **Check** reads it and shows its snapshots and size.
@@ -88,7 +93,7 @@ converted automatically, and their stored password keeps working.
 Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc closes.
 
 **Restore** never overwrites anything. It restores the snapshot into
-`~/omabackup-restore/<snapshot>-<time>/`, and you copy back what you need.
+`~/cairn-restore/<snapshot>-<time>/`, and you copy back what you need.
 For a single file you can also run
 `restic -r <repo> mount ~/mnt` and browse.
 
@@ -96,7 +101,7 @@ For a single file you can also run
 snapshot before it. A new or deleted folder is shown as one line with its file
 count. The panel lists up to 500 entries; **Full list…** opens the complete
 `restic diff` in a terminal. The list for each new backup is worked out right
-after it finishes, and every list is cached in `~/.local/state/omabackup/changes/`,
+after it finishes, and every list is cached in `~/.local/state/cairn/changes/`,
 so opening it again is instant.
 
 ### Dotfiles
@@ -125,7 +130,7 @@ Three rules keep it from pulling in hundreds of gigabytes of downloads:
 excludes (it is in the default folders). Keys and tokens such as `~/.ssh`,
 `~/.gnupg`, `~/.kube` and `~/.git-credentials` are backed up on purpose:
 they are what you need on a new machine, and restic encrypts them with your
-repository password. `omabackup dotfiles-scan | jq` shows what would be picked.
+repository password. `cairn dotfiles-scan | jq` shows what would be picked.
 
 ### Rebuilding your git repos on a new machine
 
@@ -147,34 +152,34 @@ git-ignored files such as `.env`. So the usual move on a new machine is to clone
 the repos first, then restore a snapshot and copy over whatever wasn't pushed.
 
 ```bash
-omabackup repos-scan | jq '.items[] | select(.dirty or .unpushed > 0)'   # what isn't pushed?
-omabackup repos-restore --dry-run                                       # what would be cloned?
-omabackup repos-restore <snapshot-id>                                   # clone from an older snapshot
+cairn repos-scan | jq '.items[] | select(.dirty or .unpushed > 0)'   # what isn't pushed?
+cairn repos-restore --dry-run                                       # what would be cloned?
+cairn repos-restore <snapshot-id>                                   # clone from an older snapshot
 ```
 
 ### Command line
 
-Everything the panel does goes through `bin/omabackup`:
+Everything the panel does goes through `bin/cairn`:
 
 ```bash
-~/.config/omarchy/plugins/io.github.dahorg.omabackup/bin/omabackup help
-omabackup status | jq        # what the panel shows
-omabackup start              # background backup
-omabackup log 50             # recent log lines
-omabackup changes | jq       # what changed in the latest backup
+~/.config/omarchy/plugins/io.github.dahorg.cairn/bin/cairn help
+cairn status | jq        # what the panel shows
+cairn start              # background backup
+cairn log 50             # recent log lines
+cairn changes | jq       # what changed in the latest backup
 ```
 
 ## How it works
 
-* Settings: `~/.config/omabackup/config.json`. State (last run, progress,
-  snapshot cache): `~/.local/state/omabackup/`. None of it is stored in the
+* Settings: `~/.config/cairn/config.json`. State (last run, progress,
+  snapshot cache): `~/.local/state/cairn/`. None of it is stored in the
   plugin folder.
-* Scheduled runs use a systemd **user** timer (`omabackup.timer`, with
+* Scheduled runs use a systemd **user** timer (`cairn.timer`, with
   `Persistent=true`, so a run missed while the machine was off happens at the
-  next boot). Manual runs are a transient `omabackup-manual.service`. Both run
+  next boot). Manual runs are a transient `cairn-manual.service`. Both run
   at low CPU and I/O priority, and a lock in `$XDG_RUNTIME_DIR` stops two
   backups overlapping. Logs go to the journal:
-  `journalctl --user -u omabackup -u omabackup-manual`.
+  `journalctl --user -u cairn -u cairn-manual`.
 * No root, no sudo, nothing downloaded or executed from the network. Values
   from the panel reach the helper as separate arguments or JSON on stdin and
   are validated before use. Folder and file names are shown as plain text.
@@ -182,25 +187,49 @@ omabackup changes | jq       # what changed in the latest backup
 ## Updating
 
 ```bash
-omarchy plugin update io.github.dahorg.omabackup
+omarchy plugin update io.github.dahorg.cairn
 omarchy restart shell   # the bar caches widget code; a restart loads the new version
 ```
 
 The installed version is shown at the bottom of the **Repository** tab, and by
-`bin/omabackup version`. What changed in each version is in
+`bin/cairn version`. What changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).
+
+### Upgrading from omabackup
+
+The plugin id changed, so `omarchy plugin update` can't move you across.
+Remove the old plugin and add Cairn:
+
+```bash
+omarchy plugin remove io.github.dahorg.omabackup
+omarchy plugin add https://github.com/dahorg/cairn --enable
+```
+
+Cairn takes over everything else the first time it runs:
+
+* `~/.config/omabackup/` and `~/.local/state/omabackup/` move to
+  `~/.config/cairn/` and `~/.local/state/cairn/` (only if Cairn has none yet).
+* The `omabackup.timer` is removed and a `cairn.timer` with the same schedule
+  takes its place.
+* Passwords stored under the old name keep working. Saving a password again
+  stores it under Cairn's name and removes the old entry.
+* At each repository's next backup, its snapshots tagged `omabackup` are
+  retagged `cairn`, so retention and change detection treat them as one
+  history. Only snapshot metadata is rewritten (their short ids change); file
+  data is untouched.
 
 ## Removal
 
 ```bash
-~/.config/omarchy/plugins/io.github.dahorg.omabackup/bin/omabackup uninstall   # stop and remove the timer
-omarchy plugin remove io.github.dahorg.omabackup
+~/.config/omarchy/plugins/io.github.dahorg.cairn/bin/cairn uninstall   # stop and remove the timer
+omarchy plugin remove io.github.dahorg.cairn
 ```
 
 Optionally also delete your settings and state:
-`~/.config/omabackup/`, `~/.local/state/omabackup/`, and the keyring entries
-(`secret-tool clear service omabackup kind restic-repo-password`, and
-`secret-tool clear service omabackup kind restic-password` from older versions). Your restic
+`~/.config/cairn/`, `~/.local/state/cairn/`, and the keyring entries
+(`secret-tool clear service cairn kind restic-repo-password`, and from
+omabackup: `secret-tool clear service omabackup kind restic-repo-password`
+and `secret-tool clear service omabackup kind restic-password`). Your restic
 repository and its backups are never touched.
 
 ## License
