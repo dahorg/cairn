@@ -291,6 +291,21 @@ Ui.Panel {
     })
   }
 
+  // Repositories whose password exists only on this machine: losing the
+  // machine would lose the backups too.
+  readonly property var passwordOnlyHere: repositories.filter(function(info) {
+    var entry = (status.config && status.config.repositories || []).filter(function(r) { return String(r.id) === String(info.id) })[0]
+    return info.enabled === true && info.passwordSet === true && entry && entry.passwordSaved !== true
+  })
+
+  function showPassword(id) {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", String(id), "password-show-terminal"])
+  }
+
+  function recoverySheet() {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "recovery-sheet-terminal"])
+  }
+
   // Interactive, in a terminal: each step asks before it changes anything.
   function setupMachine() {
     Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "setup-machine-terminal"])
@@ -382,6 +397,7 @@ Ui.Panel {
     parts.push(info.initialised === true ? strings.t("repo.initialised")
       : info.initialised === false ? strings.t("repo.notInitialised") : strings.t("repo.notChecked"))
     if (info.passwordSet !== true) parts.push(strings.t("repo.noPassword"))
+    else if (entry.passwordSaved !== true) parts.push(strings.t("repo.passwordOnlyHere"))
     return parts.join("  \u00b7  ")
   }
 
@@ -688,6 +704,31 @@ Ui.Panel {
             width: parent.width
             color: root.accent
             text: strings.t("overview.someDisksMissing").arg(root.missingRepositories.map(function(r) { return root.repoLabel(r.url) }).join(", "))
+          }
+
+          // A password only this machine knows.
+          Column {
+            visible: root.passwordOnlyHere.length > 0 && root.otherMachines.length === 0 && !root.running
+            width: parent.width
+            spacing: Style.space(6)
+
+            Hint {
+              width: parent.width
+              color: root.accent
+              text: strings.t("recovery.passwordWarning").arg(root.passwordOnlyHere.map(function(r) { return root.repoLabel(r.url) }).join(", "))
+            }
+
+            Ui.Button {
+              text: strings.t("recovery.openRepository")
+              foreground: root.fg
+              accent: root.accent
+              bordered: true
+              fontSize: Style.font.bodySmall
+              onClicked: {
+                root.repoOpen = String(root.passwordOnlyHere[0].id)
+                root.tab = "repository"
+              }
+            }
           }
 
           // A repository with backups of other machines only: offer the set-up.
@@ -1940,10 +1981,52 @@ Ui.Panel {
                           : strings.t("repo.passwordMissing")
                     }
 
+                    Ui.Toggle {
+                      visible: repoCard.saved && repoCard.info.passwordSet === true
+                      width: parent.width
+                      label: strings.t("recovery.saved")
+                      description: strings.t("recovery.savedHint")
+                      checked: repoCard.modelData.passwordSaved === true
+                      foreground: root.fg
+                      accent: root.accent
+                      fontFamily: root.fontFamily
+                      onClicked: root.setRepository(repoCard.repoId, "passwordSaved", repoCard.modelData.passwordSaved !== true)
+                    }
+
+                    Ui.TextField {
+                      visible: repoCard.modelData.passwordSaved === true
+                      width: parent.width
+                      text: String(repoCard.modelData.passwordNote || "")
+                      placeholderText: strings.t("recovery.notePlaceholder")
+                      maximumLength: 120
+                      foreground: root.fg
+                      accent: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      onActiveFocusChanged: root.repoFieldFocus = activeFocus
+                      onEditingFinished: {
+                        var value = text.trim()
+                        if (value !== String(repoCard.modelData.passwordNote || ""))
+                          root.setRepository(repoCard.repoId, "passwordNote", value)
+                      }
+                      Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+                    }
+
                     Flow {
                       visible: repoCard.saved
                       width: parent.width
                       spacing: Style.space(6)
+
+                      Ui.Button {
+                        visible: repoCard.saved && repoCard.info.passwordSet === true
+                        text: strings.t("recovery.showPassword")
+                        tooltipText: strings.t("recovery.showPasswordHint")
+                        foreground: root.fg
+                        accent: root.accent
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.showPassword(repoCard.repoId)
+                      }
 
                       Ui.Button {
                         visible: repoCard.saved && repoCard.info.initialised !== true
@@ -2015,6 +2098,15 @@ Ui.Panel {
                 accent: root.accent
                 bordered: true
                 onClicked: root.openLog()
+              }
+
+              Ui.Button {
+                text: strings.t("recovery.sheet")
+                tooltipText: strings.t("recovery.sheetHint")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                onClicked: root.recoverySheet()
               }
 
               Ui.Button {

@@ -132,6 +132,36 @@ count. The panel lists up to 500 entries; **Full list…** opens the complete
 after it finishes, and every list is cached in `~/.local/state/cairn/changes/`,
 so opening it again is instant.
 
+### Recovery sheet and the password
+
+The backups are encrypted with the repository password. Cairn stores it in
+this machine's keyring, so if the machine is lost and the password isn't kept
+anywhere else, the backups can't be opened. Until you say otherwise, the
+panel warns about every repository whose password is only here.
+
+* **Show password…** (Repository tab, expand a repository) opens a terminal
+  that shows the password so you can put it in a password manager. It wipes
+  the screen and scrollback when you press Enter.
+* **Password saved somewhere else** marks it as kept elsewhere, with an
+  optional note on where ("1Password: Cairn backup"). The note goes on the
+  recovery sheet; never put the password itself there.
+* **Recovery sheet…** (Repository tab) shows a plain-text page with
+  everything a blank machine needs. For each repository it gives:
+  * the location, with the disk's label and UUID for a local disk;
+  * how many snapshots there are and the latest one;
+  * where the password is kept;
+  * the restic commands to restore without Cairn.
+
+  It ends with the steps to rebuild with Cairn. It never contains a password,
+  and passwords in repository URLs are left out. Save it to your Documents
+  folder or copy it to the clipboard, then keep it somewhere off this
+  machine.
+
+```bash
+cairn recovery-sheet                 # print it
+cairn --repo <id> password-show      # in a terminal only
+```
+
 ### Setting up a new machine from a backup
 
 On a new machine, or after a reinstall, install Omarchy and Cairn, add the

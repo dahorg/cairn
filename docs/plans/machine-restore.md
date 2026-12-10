@@ -129,14 +129,24 @@ Open questions:
 - The first backup of the new machine has no parent snapshot, so restic reads
   every file once; deduplication still means little new data is stored.
 
-## Step 4 — Recovery sheet (2.5.0)
+## Step 4 — Recovery sheet (2.5.0) — built on `feat/recovery-sheet`
 
-- [ ] A page (or printable text) with what is needed on a blank machine: the
-  repository location, how to install Cairn, and where the password is kept.
-  It never contains the password itself.
-- [ ] A warning in the panel while a repository's password exists only in
-  this machine's keyring and the user has not confirmed it is stored
-  elsewhere.
+- [x] A plain-text sheet (`cairn recovery-sheet`, "Recovery sheet…" on the
+  Repository tab) with what a blank machine needs: each repository's location
+  (local disks with label and UUID), snapshots, where the password is kept,
+  restic-only restore commands, and the steps with Cairn. No passwords, and
+  passwords in `rest:` and `sftp:` URLs are stripped. Save to Documents or
+  copy to the clipboard.
+- [x] Per repository "Password saved somewhere else" with a note on where.
+  A warning on the Overview, and "Password only on this machine" on the
+  card, until it is set.
+- [x] "Show password…": shows it in a terminal, then wipes screen and
+  scrollback, so it can be put in a password manager.
+
+Open questions:
+- The panel and status still show a repository URL with a password in it
+  (`rest:https://user:password@host/…`) as typed; masking it there is a
+  separate fix.
 
 ## Not covered
 
