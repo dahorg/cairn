@@ -100,20 +100,34 @@ Open questions:
   reload as files change; the guided set-up (step 3) should suggest doing it
   right after login and logging out afterwards.
 
-## Step 3 — Guided set-up (2.4.0)
+## Step 3 — Guided set-up (2.4.0) — built on `feat/guided-setup`
 
-- [ ] A "Set up this machine from a backup" view, shown when a connected
-  repository has snapshots from another hostname (or on request). It walks
-  through the steps in order:
-  1. connect the repository and enter its password;
-  2. pick the snapshot (default: latest from the old hostname);
-  3. install missing software (step 1);
-  4. restore into home (step 2);
-  5. clone missing git repositories;
-  6. `mise install` when a mise config came back;
+- [x] "Set up this machine from a backup…": offered on the Overview when the
+  viewed repository has snapshots of other machines but none of this one,
+  and always on the Repository tab. It opens a terminal (`cairn
+  setup-machine`) because the steps need sudo, yay and SSH prompts. Connecting
+  the repository and its password stays in the panel, before this. Order:
+  1. pick the machine to copy (its latest snapshot);
+  2. install software (step 1);
+  3. restore into home (step 2);
+  4. clone missing git repositories;
+  5. `mise install` when a mise config came back;
+  6. take over Cairn's settings;
   7. log out and back in.
-- [ ] After set-up, offer to adopt the old schedule and settings, and decide
-  how the new hostname relates to the old one (retention is per host).
+  Each step asks Run / skip / quit, and each is its own command, so the
+  set-up can be stopped and run again.
+- [x] `cairn settings-import`: adopt the old folders, excludes, schedule,
+  retention, dotfiles and options, keeping this machine's repositories;
+  paths under the old home folder become `~/`.
+- [x] Retention and the new hostname: left as is. Retention groups by host,
+  so the old machine's snapshots are kept until removed by hand; the set-up
+  says so at the end.
+
+Open questions:
+- A way to remove an old machine's snapshots from the panel ("Forget
+  oldbox"), for when it is gone for good.
+- The first backup of the new machine has no parent snapshot, so restic reads
+  every file once; deduplication still means little new data is stored.
 
 ## Step 4 — Recovery sheet (2.5.0)
 

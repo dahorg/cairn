@@ -26,6 +26,12 @@
 #   cairn restore-home [snapshot] [--host <name>] [--part <path>]... [--from <dir>] [--dry-run]
 #                                Restore a backup into the home folder, moving any file it
 #                                replaces to ~/cairn-restore/replaced-<time> (interactive)
+#   cairn setup-machine [snapshot] [--host <name>] [--from <dir>] [--dry-run]
+#                                Set this machine up from another machine's backup, step
+#                                by step: software, files, repos, tools, settings (interactive)
+#   cairn settings-import [snapshot] [--from <dir>] [--dry-run]
+#                                Take over Cairn's settings from a backup, keeping this
+#                                machine's repositories (interactive)
 #   cairn repos-scan         List git repos in the backed-up folders (JSON)
 #   cairn dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
 #   cairn software-scan      List installed packages, flatpaks, enabled units and groups (JSON)
@@ -832,7 +838,7 @@ cmd_repos_restore() {
   mkdir -p -- "$RUNTIME_DIR"
   manifest=$(mktemp -- "$RUNTIME_DIR/cairn-repos.XXXXXX") || die "could not create a temp file"
   REPOS_MANIFEST=$manifest
-  echo "Reading the repository list from snapshot '$snapshot'…"
+  echo "Reading the repository list from snapshot ${snapshot:0:8}…"
   dump_state_file "$snapshot" repos.json "$manifest" \
     || die "snapshot '$snapshot' has no repository list (it was made before this feature, or with it turned off)"
   jq -e '.items | type == "array"' "$manifest" >/dev/null 2>&1 || die "the repository list in the snapshot is unreadable"
@@ -1108,6 +1114,200 @@ cmd_restore_home() {
   echo "Done. Log out and back in so every app picks up its restored settings."
   if ((moved > 0)); then echo "The replaced files are in $aside (listed in MOVED.txt)."; fi
   notify normal "Restored into home" "Log out and back in to finish"
+}
+
+# ----------------------------------------------------------- setup machine --
+
+settings_import_cleanup() {
+  [[ -n ${IMPORT_FILE:-} ]] && rm -f -- "$IMPORT_FILE"
+  return 0
+}
+
+# cmd_settings_import [snapshot] [--from <dir>] [--dry-run]
+#   Cairn's own settings are never restored into the home folder. This reads
+#   them from a snapshot and saves them here instead, keeping this machine's
+#   repositories, with paths under the old home folder written as ~/.
+cmd_settings_import() {
+  local snapshot=latest from="" dry_run=false arg
+  IMPORT_FILE=""
+  trap settings_import_cleanup EXIT
+  while (($# > 0)); do
+    arg=$1; shift
+    case $arg in
+      --dry-run) dry_run=true ;;
+      --from)
+        from=${1:-}; shift || true
+        [[ $from == /?* && $from != *"/.."* && $from != */ ]] || die "--from needs an absolute folder" ;;
+      latest) snapshot=latest ;;
+      *) [[ $arg =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id: $arg"; snapshot=$arg ;;
+    esac
+  done
+  ensure_config
+  have_restic || die "restic is not installed"
+  local RESTIC info stored name merged
+  restic_args
+  info=$("${RESTIC[@]}" snapshots --json "$snapshot" 2>/dev/null | jq -c '.[0] // empty') || true
+  [[ -n $info ]] || die "snapshot '$snapshot' not found"
+  from=${from:-$(snapshot_home "$info")}
+  mkdir -p -- "$RUNTIME_DIR"
+  IMPORT_FILE=$(mktemp -- "$RUNTIME_DIR/cairn-settings.XXXXXX") || die "could not create a temp file"
+  stored=""
+  for name in "$TAG" "$OLD_NAME"; do
+    if [[ -n $from ]] && "${RESTIC[@]}" dump "$snapshot" "$from/.config/$name/config.json" >"$IMPORT_FILE" 2>/dev/null; then
+      stored="$from/.config/$name/config.json"; break
+    fi
+  done
+  if [[ -z $stored ]]; then
+    stored=$("${RESTIC[@]}" ls --json "$snapshot" 2>/dev/null \
+      | jq -r --arg tag "$TAG" --arg old "$OLD_NAME" '
+          select(.struct_type == "node" and .type == "file"
+                 and (.path | endswith("/.config/\($tag)/config.json") or endswith("/.config/\($old)/config.json"))) | .path' \
+      | head -n1)
+    [[ -n $stored ]] && "${RESTIC[@]}" dump "$snapshot" "$stored" >"$IMPORT_FILE" 2>/dev/null || stored=""
+  fi
+  [[ -n $stored ]] || die "the snapshot has no Cairn settings (~/.config was not backed up)"
+  [[ -z $from ]] && from=${stored%/.config/*}
+
+  merged=$(jq -c --slurpfile here "$CONFIG" --arg from "$from" '
+      def home: if . == $from then "~" elif startswith($from + "/") then "~/" + .[($from | length) + 1:] else . end;
+      del(.repository)
+      | .repositories = $here[0].repositories
+      | if (.paths | type) == "array" then .paths |= map(if type == "string" then home else . end) else . end
+      | if (.excludes | type) == "array" then .excludes |= map(if type == "string" then home else . end) else . end' \
+      "$IMPORT_FILE" 2>/dev/null) || die "the Cairn settings in the snapshot are unreadable"
+  merged=$(printf '%s' "$merged" | normalize_config 2>&1) || die "the Cairn settings in the snapshot are not valid here: $merged"
+
+  echo "Cairn settings from $(jq -r '.hostname' <<<"$info") ($stored):"
+  jq -r '
+    "  Folders:   \(.paths | join(", "))",
+    "  Excludes:  \(.excludes | length) patterns",
+    "  Schedule:  \(.schedule.frequency)\(if .schedule.frequency == "daily" or .schedule.frequency == "weekly" then " at \(.schedule.time)" else "" end)\(if .schedule.frequency == "weekly" then " on \(.schedule.weekday)" else "" end)",
+    "  Keep:      \(.retention.keepLast) latest, \(.retention.keepDaily) daily, \(.retention.keepWeekly) weekly, \(.retention.keepMonthly) monthly",
+    "  Dotfiles:  \(if .dotfiles.enabled then "on" else "off" end)",
+    "  Options:   \(.options | to_entries | map(select(.value) | .key) | join(", "))"' <<<"$merged"
+  echo "This machine's repositories and passwords stay as they are."
+  if [[ $dry_run == true ]]; then echo "Dry run: nothing changed."; return 0; fi
+  read -r -p "Use these settings on this machine? [y/N] " arg
+  [[ $arg == [yY]* ]] || { echo "Settings unchanged."; return 0; }
+  printf '%s\n' "$merged" | "$SELF" config-set >/dev/null || die "could not save the settings"
+  echo "Saved. The panel shows them the next time it refreshes."
+}
+
+setup_machine_cleanup() {
+  if [[ ${SETUP_PAUSE:-0} == 1 ]]; then echo; read -r -p "Press Enter to close. " _; fi
+}
+
+# setup_step <number> <total> <title> <description>: 0 to run it, 1 to skip;
+# q ends the set-up.
+setup_step() {
+  local answer
+  echo
+  echo "──── Step $1 of $2: $3"
+  echo "$4"
+  read -r -p "Run this step? [Y/n/q] " answer
+  case $answer in
+    [qQ]*) echo "Stopped. Run the set-up again to continue; finished steps find nothing left to do."; exit 0 ;;
+    [nN]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# cmd_setup_machine [snapshot] [--host <name>] [--dry-run]
+#   The guided set-up of a new or reinstalled machine from another machine's
+#   backup. Each step is its own command, run here one after the other, and
+#   each asks before it changes anything.
+cmd_setup_machine() {
+  local snapshot="" host="" dry_run=false arg
+  local -a from=()
+  SETUP_PAUSE=0
+  trap setup_machine_cleanup EXIT
+  while (($# > 0)); do
+    arg=$1; shift
+    case $arg in
+      --pause) SETUP_PAUSE=1 ;;
+      --dry-run) dry_run=true ;;
+      --from) from=(--from "${1:-}"); shift || true ;;
+      --host)
+        host=${1:-}; shift || true
+        [[ $host =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid host name" ;;
+      latest) snapshot=latest ;;
+      *) [[ $arg =~ ^[0-9a-f]{8,64}$ ]] || die "invalid snapshot id: $arg"; snapshot=$arg ;;
+    esac
+  done
+  ensure_config
+  have_restic || die "restic is not installed"
+  local RESTIC CHOSEN_SNAPSHOT="" info old_host
+  select_repo
+  restic_args
+  echo "Set up this machine from a backup in $REPO_URL"
+  echo
+  if [[ -z $snapshot ]]; then choose_snapshot "$host" "Set up from which machine?"; snapshot=$CHOSEN_SNAPSHOT; fi
+  info=$("${RESTIC[@]}" snapshots --json "$snapshot" 2>/dev/null | jq -c '.[0] // empty') || true
+  [[ -n $info ]] || die "snapshot '$snapshot' not found"
+  snapshot=$(jq -r '.id' <<<"$info")
+  old_host=$(jq -r '.hostname' <<<"$info")
+  echo "Using snapshot ${snapshot:0:8} from $old_host, $(jq -r '.time[0:16] | sub("T"; " ")' <<<"$info")."
+  [[ $old_host == "$(uname -n)" ]] && echo "This machine has the same name as the one in the backup; that is fine after a reinstall."
+
+  local -a common=(--repo "$REPO_ID")
+  local -a extra=()
+  [[ $dry_run == true ]] && extra=(--dry-run)
+  local total=5 n=0 step_ran=() step_skipped=() step_failed=()
+  local -a titles=("Install software" "Restore files into home" "Clone git repositories" "Install development tools" "Take over Cairn's settings")
+
+  n=1
+  if setup_step $n $total "${titles[0]}" "Packages, AUR packages, flatpaks, Omarchy channel, plugins, font and theme, services and groups from $old_host. Asks before each part."; then
+    if "$SELF" "${common[@]}" software-restore "$snapshot" "${extra[@]}"; then step_ran+=("${titles[0]}"); else step_failed+=("${titles[0]}"); fi
+  else step_skipped+=("${titles[0]}"); fi
+
+  n=2
+  if setup_step $n $total "${titles[1]}" "Your folders, ~/.config and dotfiles from the backup. Files that differ are moved to ~/cairn-restore first. Best done right after logging in, with no other apps open."; then
+    if "$SELF" "${common[@]}" restore-home "$snapshot" "${from[@]}" "${extra[@]}"; then step_ran+=("${titles[1]}"); else step_failed+=("${titles[1]}"); fi
+  else step_skipped+=("${titles[1]}"); fi
+
+  n=3
+  if setup_step $n $total "${titles[2]}" "Clones the git repositories listed in the backup that are missing here, on the same branches. SSH keys restored in the step before are used."; then
+    if "$SELF" "${common[@]}" repos-restore "$snapshot" "${extra[@]}"; then step_ran+=("${titles[2]}"); else step_failed+=("${titles[2]}"); fi
+  else step_skipped+=("${titles[2]}"); fi
+
+  n=4
+  local mise_config=""
+  for arg in "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml" "$HOME/.tool-versions"; do
+    [[ -f $arg ]] && { mise_config=$arg; break; }
+  done
+  if [[ -z $mise_config ]]; then
+    step_skipped+=("${titles[3]} (no mise config)")
+  elif ! command -v mise >/dev/null 2>&1; then
+    echo; echo "──── Step $n of $total: ${titles[3]}"
+    echo "$mise_config came back, but mise is not installed ('sudo pacman -S mise', then 'mise install')."
+    step_skipped+=("${titles[3]} (mise not installed)")
+  elif setup_step $n $total "${titles[3]}" "Runs 'mise install' for the languages and tools in $mise_config."; then
+    if [[ $dry_run == true ]]; then echo "Dry run: would run 'mise install'."; step_ran+=("${titles[3]}")
+    elif mise install; then step_ran+=("${titles[3]}"); else step_failed+=("${titles[3]}"); fi
+  else step_skipped+=("${titles[3]}"); fi
+
+  n=5
+  if setup_step $n $total "${titles[4]}" "Folders, excludes, schedule, retention, dotfiles and options from Cairn on $old_host. This machine's repositories stay."; then
+    if "$SELF" "${common[@]}" settings-import "$snapshot" "${from[@]}" "${extra[@]}"; then step_ran+=("${titles[4]}"); else step_failed+=("${titles[4]}"); fi
+  else step_skipped+=("${titles[4]}"); fi
+
+  echo
+  echo "──── Done"
+  ((${#step_ran[@]} > 0)) && printf '  done     %s\n' "${step_ran[@]}"
+  ((${#step_skipped[@]} > 0)) && printf '  skipped  %s\n' "${step_skipped[@]}"
+  ((${#step_failed[@]} > 0)) && printf '  failed   %s\n' "${step_failed[@]}"
+  echo
+  if [[ $dry_run == true ]]; then echo "Dry run: nothing changed."; return 0; fi
+  echo "Log out and back in (or restart) so the restored settings, groups and services take effect."
+  if [[ $old_host != "$(uname -n)" ]]; then
+    echo "Backups of $old_host stay in the repository. Retention only thins out each machine's own"
+    echo "snapshots, so they are kept until you remove them."
+  fi
+  if ((${#step_failed[@]} > 0)); then
+    notify critical "Set-up finished with errors" "$(printf '%s, ' "${step_failed[@]}" | sed 's/, $//')"
+    return 1
+  fi
+  notify normal "Set-up finished" "Log out and back in to finish"
 }
 
 # ---------------------------------------------------------------- software --
@@ -1897,7 +2097,7 @@ cmd_status() {
   have_restic && restic_version=$(restic version 2>/dev/null | awk '{print $2; exit}')
 
   jq -n \
-    --arg version "$VERSION" --arg restic "$restic_version" \
+    --arg version "$VERSION" --arg restic "$restic_version" --arg host "$(uname -n)" \
     --argjson running "$running" --argjson restoring "$restoring" \
     --argjson timer "$timer" --argjson next "${next:-0}" \
     --argjson zenity "$(command -v zenity >/dev/null 2>&1 && echo true || echo false)" \
@@ -1910,7 +2110,7 @@ cmd_status() {
     --slurpfile software <(jq -c '{scannedAt, host, counts}' "$SOFTWARE" 2>/dev/null || echo null) '
     ($repositories | map(select(.enabled))) as $on
     | {
-      version: $version,
+      version: $version, host: $host,
       resticInstalled: ($restic != ""), resticVersion: $restic,
       # Every enabled repository has a password.
       passwordSet: (($on | length) > 0 and ($on | all(.passwordSet))),
@@ -1926,7 +2126,7 @@ cmd_status() {
     }'
 }
 
-usage() { sed -n '3,42p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,48p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local -a repo_opt=()
@@ -1951,6 +2151,9 @@ main() {
     restore) cmd_restore "$@" ;;
     restore-run) cmd_restore_run "$@" ;;
     restore-home) cmd_restore_home "$@" ;;
+    setup-machine) cmd_setup_machine "$@" ;;
+    setup-machine-terminal) exec xdg-terminal-exec --app-id=cairn.setup -- "$SELF" "${repo_opt[@]}" setup-machine --pause "$@" ;;
+    settings-import) cmd_settings_import "$@" ;;
     restore-home-terminal) exec xdg-terminal-exec --app-id=cairn.restore -- "$SELF" "${repo_opt[@]}" restore-home --pause "$@" ;;
     changes) cmd_changes "$@" ;;
     changes-text) cmd_changes_text "$@" ;;

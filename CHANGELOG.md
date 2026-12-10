@@ -8,6 +8,20 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
+## 2.4.0 (2026-12-10)
+
+### Added
+
+- Set up this machine from a backup: a guided set-up in a terminal for a new
+  or reinstalled machine. It installs the software, restores the files into
+  home, clones the git repositories, runs `mise install` and takes over
+  Cairn's settings, asking before each step. The panel offers it when a
+  repository has backups of other machines but none of this one; it is also
+  on the Repository tab. `cairn setup-machine`.
+- `cairn settings-import`: take over Cairn's folders, excludes, schedule,
+  retention, dotfiles and options from a backup, keeping this machine's
+  repositories. Paths in the old home folder become `~/`.
+
 ## 2.3.0 (2026-12-09)
 
 ### Added
