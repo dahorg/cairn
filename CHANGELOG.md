@@ -8,6 +8,29 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
+## 2.5.0 (2026-12-10)
+
+### Added
+
+- Recovery sheet (Repository tab, `cairn recovery-sheet`): for each
+  repository, its location and disk, its snapshots, where the password is
+  kept and the restic commands to restore without Cairn, plus the steps to
+  rebuild a machine with Cairn. It never contains passwords. Save it or copy
+  it to the clipboard.
+- "Password saved somewhere else", with a note on where, per repository
+  (`passwordSaved` and `passwordNote` in the config).
+- A warning while a repository's password exists only on this machine, and
+  "Show password…", which shows it in a terminal and then wipes the screen
+  and scrollback (`cairn password-show`).
+
+### Fixed
+
+- A password inside a repository location (`rest:https://user:password@host/…`,
+  `s3:https://key:secret@host/…`, `sftp:user:password@host:…`) is shown as
+  `***` in the panel (the edit field too: saving a location that still has
+  `***` keeps the password), in log lines, notifications, backup results and
+  the progress file. The recovery sheet leaves it out entirely.
+
 ## 2.4.0 (2026-12-10)
 
 ### Added

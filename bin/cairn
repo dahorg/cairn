@@ -32,6 +32,10 @@
 #   cairn settings-import [snapshot] [--from <dir>] [--dry-run]
 #                                Take over Cairn's settings from a backup, keeping this
 #                                machine's repositories (interactive)
+#   cairn recovery-sheet     What a blank machine needs to get the backups back: locations,
+#                                disks, where each password is kept, steps (no passwords)
+#   cairn --repo <id> password-show
+#                                Show that repository's password in a terminal, then wipe it
 #   cairn repos-scan         List git repos in the backed-up folders (JSON)
 #   cairn dotfiles-scan      Which dotfiles in ~ the Dotfiles option picks, with sizes (JSON)
 #   cairn software-scan      List installed packages, flatpaks, enabled units and groups (JSON)
@@ -217,6 +221,10 @@ normalize_config() {
                | "repository location must be a single line of at most 512 characters"),
              ($c.repositories[] | objects | select((.enabled | type) != "boolean")
                | "repository enabled must be true or false"),
+             ($c.repositories[] | objects | select((.passwordSaved // false | type) != "boolean")
+               | "repository passwordSaved must be true or false"),
+             ($c.repositories[] | objects | select(.passwordNote // "" | (type != "string") or length > 120 or ctrl)
+               | "where the password is kept must be one line of at most 120 characters"),
              (if ($c.repositories | map(objects | .id) | unique | length) != ($c.repositories | length)
                 then "repository ids must be unique" else empty end),
              (if ($c.repositories | map(objects | .url) | unique | length) != ($c.repositories | length)
@@ -248,7 +256,8 @@ normalize_config() {
       ] as $errors
     | if ($errors | length) > 0 then ($errors | join("\n") + "\n" | halt_error(1))
       else {
-        repositories: ($c.repositories | map({id, url, enabled})),
+        repositories: ($c.repositories | map({id, url, enabled,
+          passwordSaved: (.passwordSaved // false), passwordNote: (.passwordNote // "")})),
         paths: ($c.paths | unique),
         excludes: ($c.excludes | unique),
         schedule: { frequency: $c.schedule.frequency, time: $c.schedule.time, weekday: $c.schedule.weekday },
@@ -305,6 +314,19 @@ password_source() {
   fi
 }
 
+# mask_url <url>: the location as shown in messages, logs, notifications and
+# the progress file, with any password in it replaced by ***:
+# "rest:https://user:***@host/repo", "sftp:user:***@host:/path".
+mask_url() {
+  local url=$1
+  if [[ $url =~ ^(([a-z0-9]+:)?[a-zA-Z][a-zA-Z0-9+.-]*://[^/@:]*):[^/]*@(.*)$ ]]; then
+    url="${BASH_REMATCH[1]}:***@${BASH_REMATCH[3]}"
+  elif [[ $url =~ ^(sftp:[^:@/]+):[^/]*@(.*)$ ]]; then
+    url="${BASH_REMATCH[1]}:***@${BASH_REMATCH[2]}"
+  fi
+  printf '%s' "$url"
+}
+
 # select_repo [id]: sets REPO_ID and REPO_URL. Without an id (and no --repo),
 # picks the first enabled repository, or else the first one.
 select_repo() {
@@ -332,7 +354,7 @@ restic_args() { # fills the global RESTIC array with the selected repository + p
     old-keyring) RESTIC+=(--password-command "secret-tool lookup $(secret_attrs "$REPO_ID" "$OLD_NAME" | tr '\n' ' ')") ;;
     legacy-file) RESTIC+=(--password-file "$LEGACY_PASSFILE") ;;
     legacy-keyring) RESTIC+=(--password-command "secret-tool lookup ${LEGACY_SECRET_ATTRS[*]}") ;;
-    *) die "no password set for repository $REPO_URL" ;;
+    *) die "no password set for repository $(mask_url "$REPO_URL")" ;;
   esac
 }
 
@@ -354,11 +376,11 @@ set_repo_info() {
 # Rewrites only snapshot metadata (their ids change), never file data.
 retag_old_snapshots() {
   [[ $(jq -r '.retagged // false' "$(repo_dir)/info.json" 2>/dev/null) == true ]] && return 0
-  log "$REPO_URL: retagging $OLD_NAME snapshots as $TAG"
+  log "$(mask_url "$REPO_URL"): retagging $OLD_NAME snapshots as $TAG"
   if "${RESTIC[@]}" tag --tag "$OLD_NAME" --add "$TAG" --remove "$OLD_NAME" >&2; then
     set_repo_info retagged true
   else
-    log "$REPO_URL: could not retag the old snapshots; will try again next backup"
+    log "$(mask_url "$REPO_URL"): could not retag the old snapshots; will try again next backup"
   fi
 }
 
@@ -434,7 +456,7 @@ cmd_password_set() {
   mkdir -p -- "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
   mapfile -t attrs < <(secret_attrs "$REPO_ID")
   if have_secret_tool && printf '%s' "$password" \
-      | secret-tool store --label="cairn restic repository $REPO_URL" "${attrs[@]}" 2>/dev/null; then
+      | secret-tool store --label="cairn restic repository $(mask_url "$REPO_URL")" "${attrs[@]}" 2>/dev/null; then
     rm -f -- "$PASS_DIR/$REPO_ID"
     echo keyring
   else
@@ -469,7 +491,7 @@ cmd_init() {
     return 0
   fi
   if [[ $REPO_URL == /* ]]; then
-    mkdir -p -- "$REPO_URL" || die "could not create $REPO_URL"
+    mkdir -p -- "$REPO_URL" || die "could not create $(mask_url "$REPO_URL")"
   fi
   "${RESTIC[@]}" init || exit 1
   set_repo_info initialised true
@@ -508,14 +530,14 @@ backup_one() {
   if repo_disk_missing; then
     ONE_RESULT=skipped ONE_MESSAGE="Skipped: backup disk not connected ($(dirname -- "$REPO_URL"))"
     write_repo_last skipped 0 "$ONE_MESSAGE" null "$started" "$manual"
-    log "$REPO_URL: skipped, $(dirname -- "$REPO_URL") is not mounted"
+    log "$(mask_url "$REPO_URL"): skipped, $(dirname -- "$REPO_URL") is not mounted"
     return 0
   fi
   if [[ -z $(password_source "$REPO_ID") ]]; then
     ONE_RESULT=failed ONE_CODE=1 ONE_MESSAGE="No password set for this repository."
     write_repo_last failed 1 "$ONE_MESSAGE" null "$started" "$manual"
-    log "$REPO_URL: no password set"
-    notify critical "Backup failed" "$REPO_URL: $ONE_MESSAGE"
+    log "$(mask_url "$REPO_URL"): no password set"
+    notify critical "Backup failed" "$(mask_url "$REPO_URL"): $ONE_MESSAGE"
     return 0
   fi
 
@@ -523,8 +545,8 @@ backup_one() {
   restic_args
   retag_old_snapshots
   repo_started=$(now)
-  log "backing up ${#BACKUP_PATHS[@]} folder(s) to $REPO_URL ($index of $count)"
-  jq -nc --argjson started "$started" --arg id "$REPO_ID" --arg url "$REPO_URL" \
+  log "backing up ${#BACKUP_PATHS[@]} folder(s) to $(mask_url "$REPO_URL") ($index of $count)"
+  jq -nc --argjson started "$started" --arg id "$REPO_ID" --arg url "$(mask_url "$REPO_URL")" \
     --argjson index "$index" --argjson count "$count" \
     '{percent: 0, startedAt: $started, repoId: $id, repoUrl: $url, repoIndex: $index, repoCount: $count}' \
     | atomic_write "$PROGRESS"
@@ -534,7 +556,7 @@ backup_one() {
   while IFS= read -r line; do
     case $line in
       *'"message_type":"status"'*)
-        printf '%s' "$line" | jq -c --argjson started "$started" --arg id "$REPO_ID" --arg url "$REPO_URL" \
+        printf '%s' "$line" | jq -c --argjson started "$started" --arg id "$REPO_ID" --arg url "$(mask_url "$REPO_URL")" \
           --argjson index "$index" --argjson count "$count" '{
             startedAt: $started,
             repoId: $id, repoUrl: $url, repoIndex: $index, repoCount: $count,
@@ -564,7 +586,7 @@ backup_one() {
     3)
       ONE_RESULT=warning ONE_MESSAGE="Backup completed, but some files could not be read (see log)" ONE_SUMMARY=$summary
       set_repo_info initialised true
-      notify normal "Backup completed with warnings" "$REPO_URL: some files could not be read"
+      notify normal "Backup completed with warnings" "$(mask_url "$REPO_URL"): some files could not be read"
       ;;
     *)
       ONE_RESULT=failed
@@ -575,7 +597,7 @@ backup_one() {
         130|143) ONE_MESSAGE="The backup was stopped." ;;
         *) ONE_MESSAGE="restic exited with code $code (see log)" ;;
       esac
-      notify critical "Backup failed" "$REPO_URL: $ONE_MESSAGE"
+      notify critical "Backup failed" "$(mask_url "$REPO_URL"): $ONE_MESSAGE"
       ;;
   esac
   write_repo_last "$ONE_RESULT" "$code" "$ONE_MESSAGE" "$ONE_SUMMARY" "$repo_started" "$manual"
@@ -704,8 +726,8 @@ cmd_backup() {
     case $ONE_RESULT in
       success) ((ok++)) ;;
       warning) ((warned++)) ;;
-      skipped) ((skipped++)); skips+=("$REPO_URL") ;;
-      *) ((failed++)); failures+=("$REPO_URL: $ONE_MESSAGE"); ((code == 0)) && code=$ONE_CODE ;;
+      skipped) ((skipped++)); skips+=("$(mask_url "$REPO_URL")") ;;
+      *) ((failed++)); failures+=("$(mask_url "$REPO_URL"): $ONE_MESSAGE"); ((code == 0)) && code=$ONE_CODE ;;
     esac
     [[ $summary == null && $ONE_SUMMARY != null ]] && summary=$ONE_SUMMARY
   done
@@ -1239,7 +1261,7 @@ cmd_setup_machine() {
   local RESTIC CHOSEN_SNAPSHOT="" info old_host
   select_repo
   restic_args
-  echo "Set up this machine from a backup in $REPO_URL"
+  echo "Set up this machine from a backup in $(mask_url "$REPO_URL")"
   echo
   if [[ -z $snapshot ]]; then choose_snapshot "$host" "Set up from which machine?"; snapshot=$CHOSEN_SNAPSHOT; fi
   info=$("${RESTIC[@]}" snapshots --json "$snapshot" 2>/dev/null | jq -c '.[0] // empty') || true
@@ -1308,6 +1330,150 @@ cmd_setup_machine() {
     return 1
   fi
   notify normal "Set-up finished" "Log out and back in to finish"
+}
+
+# ---------------------------------------------------------------- recovery --
+
+# read_password: the selected repository's password, on stdout.
+read_password() {
+  local -a attrs
+  case "$(password_source "$REPO_ID")" in
+    file) cat -- "$PASS_DIR/$REPO_ID" ;;
+    keyring) mapfile -t attrs < <(secret_attrs "$REPO_ID"); secret-tool lookup "${attrs[@]}" ;;
+    old-keyring) mapfile -t attrs < <(secret_attrs "$REPO_ID" "$OLD_NAME"); secret-tool lookup "${attrs[@]}" ;;
+    legacy-file) cat -- "$LEGACY_PASSFILE" ;;
+    legacy-keyring) secret-tool lookup "${LEGACY_SECRET_ATTRS[@]}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Only on a terminal, and wiped from the screen and its scrollback after.
+cmd_password_show() {
+  [[ -n $OPT_REPO ]] || die "password-show needs --repo <id>"
+  [[ -t 0 && -t 1 ]] || die "password-show only runs in a terminal"
+  ensure_config
+  select_repo
+  local password
+  password=$(read_password) || die "no password is stored for $(mask_url "$REPO_URL")"
+  [[ -n $password ]] || die "the stored password for $(mask_url "$REPO_URL") is empty"
+  printf 'Password of %s:\n\n  %s\n\n' "$(mask_url "$REPO_URL")" "$password"
+  password=""
+  echo "Store it in your password manager (or on paper, somewhere safe), then mark it"
+  echo "as saved in Cairn's Repository tab. Without it the backups can't be opened."
+  echo
+  read -r -p "Press Enter to hide it. " _
+  printf '\033[H\033[2J\033[3J'
+}
+
+# A location without any password in it: sanitize_url, plus the restic forms
+# "sftp:user:password@host" and "rest:https://user:password@host" (and s3:
+# and other backends written the same way).
+sheet_url() {
+  local url
+  url=$(sanitize_url "$1")
+  [[ $url =~ ^(sftp:[^:@/]+):[^/]*@(.*)$ ]] && url="${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
+  [[ $url =~ ^([a-z0-9]+:[a-zA-Z]+://)[^/]*@(.*)$ ]] && url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  printf '%s' "$url"
+}
+
+# One repository's part of the sheet.
+recovery_repo() { # recovery_repo <id> <url> <enabled> <saved> <note>
+  local id=$1 url=$2 enabled=$3 saved=$4 note=$5 dir source mount fs label uuid device snaps
+  dir="$REPO_STATE/$id"
+  echo "Repository $(sheet_url "$url")"
+  [[ $enabled == true ]] || echo "  (switched off on this machine)"
+  if [[ $url == /* ]]; then
+    mount=$(findmnt -n -o TARGET --target "$url" 2>/dev/null | head -n1)
+    device=$(findmnt -n -o SOURCE --target "$url" 2>/dev/null | head -n1)
+    if repo_disk_missing "$url"; then
+      echo "  Disk:      not connected right now"
+    elif [[ -n $device && $device == /dev/* ]]; then
+      label=$(lsblk -n -o LABEL -- "$device" 2>/dev/null | head -n1)
+      uuid=$(lsblk -n -o UUID -- "$device" 2>/dev/null | head -n1)
+      fs=$(lsblk -n -o FSTYPE -- "$device" 2>/dev/null | head -n1)
+      echo "  Disk:      ${label:+label \"$label\", }${uuid:+UUID $uuid, }${fs:-unknown file system}, mounted at $mount"
+      # shellcheck disable=SC2016 # literal text for the reader
+      [[ $mount == /run/media/* ]] && echo '  On a new machine it mounts at /run/media/<user>/<label>/; adjust the path if the user name differs.'
+    fi
+  else
+    case $url in
+      sftp:*) echo "  Access:    over SSH; the new machine needs a key that this server accepts" ;;
+      rest:*) echo "  Access:    a restic REST server; any credentials in the URL are not on this sheet" ;;
+      s3:*|b2:*|azure:*|gs:*|swift:*) echo "  Access:    cloud storage; the new machine needs its access keys (environment variables), which are not on this sheet" ;;
+      rclone:*) echo "  Access:    through rclone; copy its config (~/.config/rclone) or set the remote up again" ;;
+    esac
+  fi
+  snaps=$(cat "$dir/snapshots.json" 2>/dev/null || true)
+  if [[ -n $snaps ]] && jq -e '(.count // 0) > 0' <<<"$snaps" >/dev/null 2>&1; then
+    jq -r '
+      (.items | max_by(.time)) as $l
+      | "  Backups:   \(.count) snapshot\(if .count == 1 then "" else "s" end), \(.repoSize // 0) bytes; latest \($l.time[0:16] | sub("T"; " ")) from \($l.host)"' <<<"$snaps" \
+      | awk '{ if (match($0, /[0-9]+ bytes/)) { n = substr($0, RSTART, RLENGTH - 6); cmd = "numfmt --to=iec --suffix=B " n; cmd | getline h; close(cmd); sub(/[0-9]+ bytes/, h) } print }'
+  else
+    echo "  Backups:   not read yet on this machine"
+  fi
+  source=$(password_source "$id")
+  if [[ $saved == true ]]; then
+    echo "  Password:  kept elsewhere${note:+: $note}"
+  elif [[ -z $source ]]; then
+    echo "  Password:  none stored on this machine, and not marked as kept elsewhere"
+  else
+    echo "  Password:  ONLY ON THIS MACHINE. Save it somewhere else now (Repository tab > Show password…);"
+    echo "             without it these backups can never be opened."
+  fi
+  echo "  Without Cairn:"
+  echo "    restic -r $(sheet_url "$url") snapshots"
+  echo "    restic -r $(sheet_url "$url") restore latest --target ~/restore"
+}
+
+cmd_recovery_sheet() {
+  ensure_config
+  local homepage id url enabled saved note count
+  homepage=$(jq -r '.homepage // "https://github.com/dahorg/cairn"' "$(dirname -- "$SELF")/../manifest.json" 2>/dev/null)
+  count=$(jq '.repositories | length' "$CONFIG")
+  echo "CAIRN RECOVERY SHEET"
+  echo "Made $(date '+%Y-%m-%d %H:%M') on $(uname -n) with Cairn $VERSION. It contains no passwords."
+  echo
+  echo "To get your files back on a blank machine you need this sheet, the backup disk"
+  echo "(or access to the remote storage), and the password of the repository."
+  echo
+  ((count > 0)) || echo "No repository is set up yet."
+  while IFS=$'\t' read -r id url enabled saved note; do
+    [[ -n $id ]] || continue
+    recovery_repo "$id" "$url" "$enabled" "$saved" "$note"
+    echo
+  done < <(jq -r '.repositories[] | [.id, .url, .enabled, (.passwordSaved // false), (.passwordNote // "")] | @tsv' "$CONFIG")
+  cat <<SHEET
+Rebuilding a machine with Cairn
+  1. Install Omarchy.
+  2. omarchy plugin add $homepage --enable
+  3. Connect the backup disk (or make sure the remote storage is reachable).
+  4. Open Cairn > Repository: add the location, enter the password, press Check.
+  5. Press "Set up this machine from a backup…" and follow the steps: software,
+     files, git repositories, development tools, Cairn's settings.
+
+Without Cairn, restic alone restores everything: sudo pacman -S restic, then the
+commands under each repository. restic asks for the password.
+SHEET
+}
+
+recovery_sheet_terminal() {
+  local sheet file answer documents
+  sheet=$(cmd_recovery_sheet) || exit 1
+  printf '%s\n\n' "$sheet"
+  documents=$(xdg-user-dir DOCUMENTS 2>/dev/null)
+  [[ -n $documents && -d $documents ]] || documents=$HOME
+  file="$documents/cairn-recovery-sheet.txt"
+  echo "Print it or keep it outside this machine (password manager note, another device)."
+  read -r -p "[s] save to $file  [c] copy to clipboard  [Enter] close: " answer
+  case $answer in
+    [sS]*) printf '%s\n' "$sheet" | atomic_write "$file" && echo "Saved $file." ;;
+    [cC]*)
+      if command -v wl-copy >/dev/null 2>&1; then printf '%s\n' "$sheet" | wl-copy && echo "Copied."
+      else echo "wl-copy is not installed."; fi ;;
+    *) return 0 ;;
+  esac
+  read -r -p "Press Enter to close. " _
 }
 
 # ---------------------------------------------------------------- software --
@@ -1814,7 +1980,7 @@ cmd_snapshots_refresh() {
   local failed=0
   while IFS=$'\t' read -r REPO_ID REPO_URL; do
     [[ -n $REPO_ID ]] || continue
-    refresh_snapshots_one || { failed=1; log "$REPO_URL: could not read the snapshots"; }
+    refresh_snapshots_one || { failed=1; log "$(mask_url "$REPO_URL"): could not read the snapshots"; }
   done < <(jq -r '.repositories[] | "\(.id)\t\(.url)"' "$CONFIG")
   return "$failed"
 }
@@ -2081,7 +2247,10 @@ repositories_status() {
         initialised: (if $info[0] == null then null else $info[0].initialised end), checkedAt: ($info[0].checkedAt // 0),
         last: $last[0], snapshots: $snapshots[0]
       }'
-  done < <(jq -r '.repositories[] | "\(.id)\t\(.url)\t\(.enabled)"' "$CONFIG") | jq -sc .
+  done < <(jq -r '.repositories[] | "\(.id)\t\(.url)\t\(.enabled)"' "$CONFIG") \
+    | jq -sc --slurpfile config "$CONFIG" '
+        map(. as $r | ($config[0].repositories[] | select(.id == $r.id)) as $c
+            | . + {passwordSaved: ($c.passwordSaved // false), passwordNote: ($c.passwordNote // "")})' 
 }
 
 cmd_status() {
@@ -2126,7 +2295,7 @@ cmd_status() {
     }'
 }
 
-usage() { sed -n '3,48p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,52p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 main() {
   local -a repo_opt=()
@@ -2152,6 +2321,11 @@ main() {
     restore-run) cmd_restore_run "$@" ;;
     restore-home) cmd_restore_home "$@" ;;
     setup-machine) cmd_setup_machine "$@" ;;
+    recovery-sheet) cmd_recovery_sheet ;;
+    recovery-sheet-terminal) exec xdg-terminal-exec --app-id=cairn.recovery -- "$SELF" recovery-sheet-interactive ;;
+    recovery-sheet-interactive) recovery_sheet_terminal ;;
+    password-show) cmd_password_show ;;
+    password-show-terminal) exec xdg-terminal-exec --app-id=cairn.password -- "$SELF" "${repo_opt[@]}" password-show ;;
     setup-machine-terminal) exec xdg-terminal-exec --app-id=cairn.setup -- "$SELF" "${repo_opt[@]}" setup-machine --pause "$@" ;;
     settings-import) cmd_settings_import "$@" ;;
     restore-home-terminal) exec xdg-terminal-exec --app-id=cairn.restore -- "$SELF" "${repo_opt[@]}" restore-home --pause "$@" ;;
