@@ -69,6 +69,7 @@
   "snapshots.error": "Could not read the repository: %1",
   "snapshots.added": "+%1",
   "snapshots.restoreHint": "Restore into ~/cairn-restore (never overwrites your files)",
+  "snapshots.restoreHomeHint": "Restore into your home folder… Opens a terminal that shows which files would be replaced and asks first; replaced files are moved to ~/cairn-restore",
   "action.changes": "Changes",
   "changes.hint": "Show what changed since the snapshot before this one",
   "changes.loading": "Comparing with the previous snapshot…",
