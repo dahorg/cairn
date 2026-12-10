@@ -314,6 +314,19 @@ password_source() {
   fi
 }
 
+# mask_url <url>: the location as shown in messages, logs, notifications and
+# the progress file, with any password in it replaced by ***:
+# "rest:https://user:***@host/repo", "sftp:user:***@host:/path".
+mask_url() {
+  local url=$1
+  if [[ $url =~ ^(([a-z0-9]+:)?[a-zA-Z][a-zA-Z0-9+.-]*://[^/@:]*):[^/]*@(.*)$ ]]; then
+    url="${BASH_REMATCH[1]}:***@${BASH_REMATCH[3]}"
+  elif [[ $url =~ ^(sftp:[^:@/]+):[^/]*@(.*)$ ]]; then
+    url="${BASH_REMATCH[1]}:***@${BASH_REMATCH[2]}"
+  fi
+  printf '%s' "$url"
+}
+
 # select_repo [id]: sets REPO_ID and REPO_URL. Without an id (and no --repo),
 # picks the first enabled repository, or else the first one.
 select_repo() {
@@ -341,7 +354,7 @@ restic_args() { # fills the global RESTIC array with the selected repository + p
     old-keyring) RESTIC+=(--password-command "secret-tool lookup $(secret_attrs "$REPO_ID" "$OLD_NAME" | tr '\n' ' ')") ;;
     legacy-file) RESTIC+=(--password-file "$LEGACY_PASSFILE") ;;
     legacy-keyring) RESTIC+=(--password-command "secret-tool lookup ${LEGACY_SECRET_ATTRS[*]}") ;;
-    *) die "no password set for repository $REPO_URL" ;;
+    *) die "no password set for repository $(mask_url "$REPO_URL")" ;;
   esac
 }
 
@@ -363,11 +376,11 @@ set_repo_info() {
 # Rewrites only snapshot metadata (their ids change), never file data.
 retag_old_snapshots() {
   [[ $(jq -r '.retagged // false' "$(repo_dir)/info.json" 2>/dev/null) == true ]] && return 0
-  log "$REPO_URL: retagging $OLD_NAME snapshots as $TAG"
+  log "$(mask_url "$REPO_URL"): retagging $OLD_NAME snapshots as $TAG"
   if "${RESTIC[@]}" tag --tag "$OLD_NAME" --add "$TAG" --remove "$OLD_NAME" >&2; then
     set_repo_info retagged true
   else
-    log "$REPO_URL: could not retag the old snapshots; will try again next backup"
+    log "$(mask_url "$REPO_URL"): could not retag the old snapshots; will try again next backup"
   fi
 }
 
@@ -443,7 +456,7 @@ cmd_password_set() {
   mkdir -p -- "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
   mapfile -t attrs < <(secret_attrs "$REPO_ID")
   if have_secret_tool && printf '%s' "$password" \
-      | secret-tool store --label="cairn restic repository $REPO_URL" "${attrs[@]}" 2>/dev/null; then
+      | secret-tool store --label="cairn restic repository $(mask_url "$REPO_URL")" "${attrs[@]}" 2>/dev/null; then
     rm -f -- "$PASS_DIR/$REPO_ID"
     echo keyring
   else
@@ -478,7 +491,7 @@ cmd_init() {
     return 0
   fi
   if [[ $REPO_URL == /* ]]; then
-    mkdir -p -- "$REPO_URL" || die "could not create $REPO_URL"
+    mkdir -p -- "$REPO_URL" || die "could not create $(mask_url "$REPO_URL")"
   fi
   "${RESTIC[@]}" init || exit 1
   set_repo_info initialised true
@@ -517,14 +530,14 @@ backup_one() {
   if repo_disk_missing; then
     ONE_RESULT=skipped ONE_MESSAGE="Skipped: backup disk not connected ($(dirname -- "$REPO_URL"))"
     write_repo_last skipped 0 "$ONE_MESSAGE" null "$started" "$manual"
-    log "$REPO_URL: skipped, $(dirname -- "$REPO_URL") is not mounted"
+    log "$(mask_url "$REPO_URL"): skipped, $(dirname -- "$REPO_URL") is not mounted"
     return 0
   fi
   if [[ -z $(password_source "$REPO_ID") ]]; then
     ONE_RESULT=failed ONE_CODE=1 ONE_MESSAGE="No password set for this repository."
     write_repo_last failed 1 "$ONE_MESSAGE" null "$started" "$manual"
-    log "$REPO_URL: no password set"
-    notify critical "Backup failed" "$REPO_URL: $ONE_MESSAGE"
+    log "$(mask_url "$REPO_URL"): no password set"
+    notify critical "Backup failed" "$(mask_url "$REPO_URL"): $ONE_MESSAGE"
     return 0
   fi
 
@@ -532,8 +545,8 @@ backup_one() {
   restic_args
   retag_old_snapshots
   repo_started=$(now)
-  log "backing up ${#BACKUP_PATHS[@]} folder(s) to $REPO_URL ($index of $count)"
-  jq -nc --argjson started "$started" --arg id "$REPO_ID" --arg url "$REPO_URL" \
+  log "backing up ${#BACKUP_PATHS[@]} folder(s) to $(mask_url "$REPO_URL") ($index of $count)"
+  jq -nc --argjson started "$started" --arg id "$REPO_ID" --arg url "$(mask_url "$REPO_URL")" \
     --argjson index "$index" --argjson count "$count" \
     '{percent: 0, startedAt: $started, repoId: $id, repoUrl: $url, repoIndex: $index, repoCount: $count}' \
     | atomic_write "$PROGRESS"
@@ -543,7 +556,7 @@ backup_one() {
   while IFS= read -r line; do
     case $line in
       *'"message_type":"status"'*)
-        printf '%s' "$line" | jq -c --argjson started "$started" --arg id "$REPO_ID" --arg url "$REPO_URL" \
+        printf '%s' "$line" | jq -c --argjson started "$started" --arg id "$REPO_ID" --arg url "$(mask_url "$REPO_URL")" \
           --argjson index "$index" --argjson count "$count" '{
             startedAt: $started,
             repoId: $id, repoUrl: $url, repoIndex: $index, repoCount: $count,
@@ -573,7 +586,7 @@ backup_one() {
     3)
       ONE_RESULT=warning ONE_MESSAGE="Backup completed, but some files could not be read (see log)" ONE_SUMMARY=$summary
       set_repo_info initialised true
-      notify normal "Backup completed with warnings" "$REPO_URL: some files could not be read"
+      notify normal "Backup completed with warnings" "$(mask_url "$REPO_URL"): some files could not be read"
       ;;
     *)
       ONE_RESULT=failed
@@ -584,7 +597,7 @@ backup_one() {
         130|143) ONE_MESSAGE="The backup was stopped." ;;
         *) ONE_MESSAGE="restic exited with code $code (see log)" ;;
       esac
-      notify critical "Backup failed" "$REPO_URL: $ONE_MESSAGE"
+      notify critical "Backup failed" "$(mask_url "$REPO_URL"): $ONE_MESSAGE"
       ;;
   esac
   write_repo_last "$ONE_RESULT" "$code" "$ONE_MESSAGE" "$ONE_SUMMARY" "$repo_started" "$manual"
@@ -713,8 +726,8 @@ cmd_backup() {
     case $ONE_RESULT in
       success) ((ok++)) ;;
       warning) ((warned++)) ;;
-      skipped) ((skipped++)); skips+=("$REPO_URL") ;;
-      *) ((failed++)); failures+=("$REPO_URL: $ONE_MESSAGE"); ((code == 0)) && code=$ONE_CODE ;;
+      skipped) ((skipped++)); skips+=("$(mask_url "$REPO_URL")") ;;
+      *) ((failed++)); failures+=("$(mask_url "$REPO_URL"): $ONE_MESSAGE"); ((code == 0)) && code=$ONE_CODE ;;
     esac
     [[ $summary == null && $ONE_SUMMARY != null ]] && summary=$ONE_SUMMARY
   done
@@ -1248,7 +1261,7 @@ cmd_setup_machine() {
   local RESTIC CHOSEN_SNAPSHOT="" info old_host
   select_repo
   restic_args
-  echo "Set up this machine from a backup in $REPO_URL"
+  echo "Set up this machine from a backup in $(mask_url "$REPO_URL")"
   echo
   if [[ -z $snapshot ]]; then choose_snapshot "$host" "Set up from which machine?"; snapshot=$CHOSEN_SNAPSHOT; fi
   info=$("${RESTIC[@]}" snapshots --json "$snapshot" 2>/dev/null | jq -c '.[0] // empty') || true
@@ -1341,9 +1354,9 @@ cmd_password_show() {
   ensure_config
   select_repo
   local password
-  password=$(read_password) || die "no password is stored for $REPO_URL"
-  [[ -n $password ]] || die "the stored password for $REPO_URL is empty"
-  printf 'Password of %s:\n\n  %s\n\n' "$REPO_URL" "$password"
+  password=$(read_password) || die "no password is stored for $(mask_url "$REPO_URL")"
+  [[ -n $password ]] || die "the stored password for $(mask_url "$REPO_URL") is empty"
+  printf 'Password of %s:\n\n  %s\n\n' "$(mask_url "$REPO_URL")" "$password"
   password=""
   echo "Store it in your password manager (or on paper, somewhere safe), then mark it"
   echo "as saved in Cairn's Repository tab. Without it the backups can't be opened."
@@ -1353,12 +1366,13 @@ cmd_password_show() {
 }
 
 # A location without any password in it: sanitize_url, plus the restic forms
-# "sftp:user:password@host" and "rest:https://user:password@host".
+# "sftp:user:password@host" and "rest:https://user:password@host" (and s3:
+# and other backends written the same way).
 sheet_url() {
   local url
   url=$(sanitize_url "$1")
-  [[ $url =~ ^(sftp:[^:@/]+):[^@/]*@(.*)$ ]] && url="${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
-  [[ $url =~ ^(rest:[a-zA-Z]+://)[^/@]*@(.*)$ ]] && url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  [[ $url =~ ^(sftp:[^:@/]+):[^/]*@(.*)$ ]] && url="${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
+  [[ $url =~ ^([a-z0-9]+:[a-zA-Z]+://)[^/]*@(.*)$ ]] && url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
   printf '%s' "$url"
 }
 
@@ -1966,7 +1980,7 @@ cmd_snapshots_refresh() {
   local failed=0
   while IFS=$'\t' read -r REPO_ID REPO_URL; do
     [[ -n $REPO_ID ]] || continue
-    refresh_snapshots_one || { failed=1; log "$REPO_URL: could not read the snapshots"; }
+    refresh_snapshots_one || { failed=1; log "$(mask_url "$REPO_URL"): could not read the snapshots"; }
   done < <(jq -r '.repositories[] | "\(.id)\t\(.url)"' "$CONFIG")
   return "$failed"
 }

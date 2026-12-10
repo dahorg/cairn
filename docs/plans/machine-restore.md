@@ -143,10 +143,8 @@ Open questions:
 - [x] "Show password…": shows it in a terminal, then wipes screen and
   scrollback, so it can be put in a password manager.
 
-Open questions:
-- The panel and status still show a repository URL with a password in it
-  (`rest:https://user:password@host/…`) as typed; masking it there is a
-  separate fix.
+- [x] A password inside a repository URL is masked as `***` in the panel,
+  logs, notifications and backup results, and left out of the sheet.
 
 ## Not covered
 

@@ -23,6 +23,14 @@ publishes a GitHub release with that section as notes.
   "Show password…", which shows it in a terminal and then wipes the screen
   and scrollback (`cairn password-show`).
 
+### Fixed
+
+- A password inside a repository location (`rest:https://user:password@host/…`,
+  `s3:https://key:secret@host/…`, `sftp:user:password@host:…`) is shown as
+  `***` in the panel (the edit field too: saving a location that still has
+  `***` keeps the password), in log lines, notifications, backup results and
+  the progress file. The recovery sheet leaves it out entirely.
+
 ## 2.4.0 (2026-12-10)
 
 ### Added
