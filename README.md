@@ -87,6 +87,7 @@ converted automatically, and their stored password keeps working.
 | Overview | **Back up now** / **Stop**, live progress, next scheduled run, snapshot count, repository size, recent snapshots with **Changes** and **Restore**. With several repositories, pick which one's snapshots to show. |
 | Folders | Folders to include, and exclude patterns. **Add developer folders** skips rebuildable directories (`.terraform`, `node_modules`, `.venv`, `.next`, `bin/Debug`, `obj` and similar) but keeps `.git` and source. A folder containing a `.nobackup` file is always skipped. **Dotfiles** backs up your dotfiles (see below). |
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
+| Folders → Installed software | How many packages, AUR packages, flatpaks, enabled services and Omarchy plugins this machine has. **Install missing software…** installs what a backup's list has and this machine lacks (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
 | Repository | The list of repositories, each with an on/off switch and its state: initialised, disk connected, snapshot count and size, last backup. Expand one for its location, password, **Initialise repository** and **Check**. Open the live log. |
 
@@ -156,6 +157,39 @@ cairn repos-scan | jq '.items[] | select(.dirty or .unpushed > 0)'   # what isn'
 cairn repos-restore --dry-run                                       # what would be cloned?
 cairn repos-restore <snapshot-id>                                   # clone from an older snapshot
 ```
+
+### Installing the same software on a new machine
+
+With **Save a list of installed software** turned on (the default), each
+backup also stores what is installed, in `~/.local/state/cairn/software.json`:
+
+* packages you installed explicitly, from the official repositories and from
+  the AUR (`pacman -Qqen`, `pacman -Qqem`);
+* flatpak apps;
+* enabled system and user services, timers, sockets and paths;
+* the groups your user is in (`docker`, `input` and similar);
+* Omarchy's release channel, theme and font, and the third-party shell
+  plugins with the git URL each was added from.
+
+**Install missing software…** opens a terminal and reads the list from a
+backup. When the repository has backups from several machines, it asks which
+one to copy. It shows what is missing here and asks before each step:
+official packages (`sudo pacman -S --needed`), AUR packages (`yay`), flatpaks,
+the Omarchy channel, plugins, font and theme, then services
+(`systemctl enable`, only for ones installed here) and groups
+(`sudo usermod -aG`). Packages that are no longer in the repositories are
+listed and skipped. Every name read from the backup is checked against a
+strict pattern before it reaches a command, and plugins are only added from
+`https://` URLs.
+
+```bash
+cairn software-scan | jq '.counts'          # what would be recorded
+cairn software-restore --dry-run            # what is missing here, changes nothing
+cairn software-restore --host oldbox        # copy a given machine without asking
+```
+
+The plan for restoring a whole machine (software, then files, then repos) is
+in [docs/plans/machine-restore.md](docs/plans/machine-restore.md).
 
 ### Command line
 

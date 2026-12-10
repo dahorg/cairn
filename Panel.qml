@@ -49,6 +49,7 @@ Ui.Panel {
   property bool repoFieldFocus: false
   readonly property var snapshotItems: Array.isArray(snapshots.items) ? snapshots.items : []
   readonly property var repos: status.repos || ({})
+  readonly property var software: status.software || null
   readonly property var repoItems: Array.isArray(repos.items) ? repos.items : []
   property bool showAllRepos: false
   property bool reposExpanded: false
@@ -468,6 +469,21 @@ Ui.Panel {
       if (!ok) root.showMessage(err || strings.t("msg.scanFailed"), true)
       root.refresh()
     })
+  }
+
+  function scanSoftware() {
+    if (busy) return
+    busy = true
+    helper(["software-scan"], null, function(ok, out, err) {
+      root.busy = false
+      if (!ok) root.showMessage(err || strings.t("msg.softwareScanFailed"), true)
+      root.refresh()
+    })
+  }
+
+  // Interactive like cloneMissingRepos: sudo and yay need a terminal.
+  function installMissingSoftware() {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "software-restore-terminal"])
   }
 
   // Interactive: lists what would be cloned and asks before cloning, in a
@@ -1517,6 +1533,61 @@ Ui.Panel {
               width: parent.width
               text: strings.t("repos.hint")
             }
+
+            // Installed software: packages, flatpaks, enabled units, groups
+            // and Omarchy's channel, theme, font and plugins. The list goes
+            // into every backup so a new machine can install the same things.
+            Ui.PanelSeparator { visible: root.options.softwareList === true; width: parent.width; foreground: root.fg }
+
+            Item {
+              visible: root.options.softwareList === true
+              width: parent.width
+              height: Math.max(softwareHeader.implicitHeight, softwareScanButton.size)
+
+              Header {
+                id: softwareHeader
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("software.title")
+              }
+
+              Ui.PanelActionButton {
+                id: softwareScanButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: String.fromCodePoint(0xF0450) // refresh
+                tooltipText: strings.t("software.scan")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                enabled: !root.busy
+                onClicked: root.scanSoftware()
+              }
+            }
+
+            Hint {
+              visible: root.options.softwareList === true
+              width: parent.width
+              text: !root.software || !root.software.counts
+                ? strings.t("software.notScanned")
+                : strings.t("software.summary")
+                    .arg(Commons.I18n.formatNumber(Number(root.software.counts.native || 0)))
+                    .arg(Commons.I18n.formatNumber(Number(root.software.counts.foreign || 0)))
+                    .arg(Commons.I18n.formatNumber(Number(root.software.counts.flatpaks || 0)))
+                    .arg(Commons.I18n.formatNumber(Number(root.software.counts.units || 0)))
+                    .arg(Commons.I18n.formatNumber(Number(root.software.counts.plugins || 0)))
+            }
+
+            Ui.Button {
+              visible: root.options.softwareList === true
+              text: strings.t("software.install")
+              tooltipText: strings.t("software.installHint")
+              foreground: root.fg
+              accent: root.accent
+              bordered: true
+              fontSize: Style.font.bodySmall
+              enabled: root.status.resticInstalled === true && root.viewRepoInfo !== null && root.viewRepoInfo.passwordSet === true
+              onClicked: root.installMissingSoftware()
+            }
           }
 
           // ---- schedule ------------------------------------------------
@@ -1631,7 +1702,7 @@ Ui.Panel {
             Header { text: strings.t("options.title") }
 
             Repeater {
-              model: ["skipOnBattery", "notify", "oneFileSystem", "repoManifest"]
+              model: ["skipOnBattery", "notify", "oneFileSystem", "repoManifest", "softwareList"]
 
               delegate: Ui.Toggle {
                 id: optionToggle

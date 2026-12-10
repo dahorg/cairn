@@ -8,6 +8,26 @@ same pull request. After it is merged, tag the merge commit `vX.Y.Z` and push
 the tag. The Release workflow checks the tag against the manifest and
 publishes a GitHub release with that section as notes.
 
+## 2.2.0 (2026-12-09)
+
+### Added
+
+- A list of installed software in every backup: explicit packages (official
+  and AUR), flatpaks, enabled system and user units, the user's groups, and
+  Omarchy's channel, theme, font and third-party shell plugins. Option "Save a
+  list of installed software", on by default.
+- "Install missing software…" under Folders, and `cairn software-restore`:
+  compares a backup's list with this machine and asks before installing
+  packages, adding plugins, switching channel, font or theme, enabling units
+  and adding groups. `--dry-run` shows the differences only; with backups from
+  several machines it asks which one to copy.
+- `cairn software-scan`.
+
+### Fixed
+
+- Commands run without `--repo` failed with "no repository configured"
+  instead of using the first enabled repository.
+
 ## 2.1.0 (2026-12-09)
 
 ### Changed
