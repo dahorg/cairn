@@ -43,6 +43,15 @@ Ui.Panel {
   }
   readonly property string viewRepoId: viewRepoInfo ? String(viewRepoInfo.id) : ""
   readonly property var snapshots: viewRepoInfo && viewRepoInfo.snapshots ? viewRepoInfo.snapshots : ({})
+  // Machines with backups in the viewed repository, when none is this one:
+  // a new or reinstalled machine that can be set up from them.
+  readonly property var otherMachines: {
+    var items = Array.isArray(snapshots.items) ? snapshots.items : []
+    var here = String(status.host || "")
+    if (here === "" || items.some(function(item) { return String(item.host) === here })) return []
+    return items.map(function(item) { return String(item.host) })
+      .filter(function(host, i, all) { return host !== "" && all.indexOf(host) === i })
+  }
   readonly property var missingRepositories: repositories.filter(function(r) { return r.enabled === true && r.diskMissing === true })
   // Repository card expanded in the Repository tab.
   property string repoOpen: ""
@@ -280,6 +289,11 @@ Ui.Panel {
       else root.showMessage(err || strings.t("msg.restoreFailed"), true)
       root.refresh()
     })
+  }
+
+  // Interactive, in a terminal: each step asks before it changes anything.
+  function setupMachine() {
+    Quickshell.execDetached([hostWidget ? hostWidget.helper : "", "--repo", viewRepoId, "setup-machine-terminal"])
   }
 
   // Interactive: shows what would be replaced and asks first, in a terminal.
@@ -674,6 +688,29 @@ Ui.Panel {
             width: parent.width
             color: root.accent
             text: strings.t("overview.someDisksMissing").arg(root.missingRepositories.map(function(r) { return root.repoLabel(r.url) }).join(", "))
+          }
+
+          // A repository with backups of other machines only: offer the set-up.
+          Column {
+            visible: root.otherMachines.length > 0 && !root.running && !root.restoring
+            width: parent.width
+            spacing: Style.space(6)
+
+            Hint {
+              width: parent.width
+              color: root.accent
+              text: strings.t("setupMachine.offer").arg(root.otherMachines.join(", "))
+            }
+
+            Ui.Button {
+              text: strings.t("setupMachine.start")
+              tooltipText: strings.t("setupMachine.hint")
+              foreground: root.fg
+              accent: root.accent
+              bordered: true
+              fontSize: Style.font.bodySmall
+              onClicked: root.setupMachine()
+            }
           }
 
           // ---- progress ------------------------------------------------
@@ -1978,6 +2015,17 @@ Ui.Panel {
                 accent: root.accent
                 bordered: true
                 onClicked: root.openLog()
+              }
+
+              Ui.Button {
+                text: strings.t("setupMachine.start")
+                tooltipText: strings.t("setupMachine.hint")
+                foreground: root.fg
+                accent: root.accent
+                bordered: true
+                enabled: root.status.resticInstalled === true && root.viewRepoInfo !== null
+                  && root.viewRepoInfo.passwordSet === true && !root.running
+                onClicked: root.setupMachine()
               }
             }
 

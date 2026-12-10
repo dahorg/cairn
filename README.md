@@ -89,7 +89,7 @@ converted automatically, and their stored password keeps working.
 | Folders → Git repositories | Every git repo found in your folders, flagging ones with uncommitted changes, unpushed commits, stashes or no remote. **Clone missing repos…** rebuilds them from the latest backup's repo list (see below). |
 | Folders → Installed software | How many packages, AUR packages, flatpaks, enabled services and Omarchy plugins this machine has. **Install missing software…** installs what a backup's list has and this machine lacks (see below). |
 | Schedule | Off, hourly, daily or weekly at a set time; how many latest, daily, weekly and monthly snapshots to keep; skip on battery; notifications; stay on one file system. |
-| Repository | The list of repositories, each with an on/off switch and its state: initialised, disk connected, snapshot count and size, last backup. Expand one for its location, password, **Initialise repository** and **Check**. Open the live log. |
+| Repository | The list of repositories, each with an on/off switch and its state: initialised, disk connected, snapshot count and size, last backup. Expand one for its location, password, **Initialise repository** and **Check**. Open the live log. **Set up this machine from a backup…** (see below). |
 
 Keyboard: Left and Right switch tabs, `b` starts a backup, `r` refreshes, Esc closes.
 
@@ -131,6 +131,38 @@ count. The panel lists up to 500 entries; **Full list…** opens the complete
 `restic diff` in a terminal. The list for each new backup is worked out right
 after it finishes, and every list is cached in `~/.local/state/cairn/changes/`,
 so opening it again is instant.
+
+### Setting up a new machine from a backup
+
+On a new machine, or after a reinstall, install Omarchy and Cairn, add the
+same repository and save its password (Repository tab), and press **Check**.
+When the repository has backups of other machines but none of this one, the
+panel offers **Set up this machine from a backup…** (it is also on the
+Repository tab). It opens a terminal and, after you pick the machine to copy,
+goes through five steps, asking before each one:
+
+1. **Install software**: packages, AUR packages, flatpaks, Omarchy channel,
+   plugins, font and theme, services and groups (see "Installing the same
+   software" below).
+2. **Restore files into home**: your folders, `~/.config` and dotfiles, with
+   replaced files moved aside first (see "Restore into home" above).
+3. **Clone git repositories** that are missing here.
+4. **Install development tools** with `mise install`, when a mise config came
+   back.
+5. **Take over Cairn's settings**: folders, excludes, schedule, retention,
+   dotfiles and options from the old machine. This machine's repositories and
+   passwords stay.
+
+Each step can be skipped, and the set-up can be stopped and run again:
+finished steps find nothing left to do. Log out and back in afterwards. The
+old machine's backups stay in the repository; retention only thins out each
+machine's own snapshots.
+
+```bash
+cairn setup-machine --dry-run                 # every step, changing nothing
+cairn setup-machine --host oldbox             # copy that machine without asking
+cairn settings-import --dry-run               # only the Cairn settings
+```
 
 ### Dotfiles
 
